@@ -194,6 +194,10 @@ class MetricsDaemon : public brillo::DBusDaemon {
                                          DBusMessage* message,
                                          void* user_data);
 
+  // Processes a validation count from a flag file and updates the counter.
+  // This helper consolidates the logic for both panics and watchdogs.
+  void ProcessEventLogCount(const char* file_path, PersistentInteger* counter);
+
   // Helper for initlizing log collection from MMC. Expects dbus to be
   // initialized.
   void InitMmc();
@@ -204,11 +208,6 @@ class MetricsDaemon : public brillo::DBusDaemon {
 
   // Updates the active use time and logs time between kernel crashes.
   void ProcessKernelCrash();
-
-  // Updates/Increments the UMA histogram metric that a kernel panic
-  // or watchdog had happened
-  void ProcessKernelPanicInEventlog();
-  void ProcessKernelWatchdogInEventlog();
 
   // Updates the active use time and logs time between unclean shutdowns.
   void ProcessUncleanShutdown();

@@ -196,18 +196,22 @@ int BootCollect(
     }
 
     // Look at the BIOS eventlog to find out if the reboot was due to a
-    // Kernel Panic or Hardware watchdog. If yes, touch a file to notify
-    // the metrics daemon.
-    auto panic_result = kernel_collector->LastRebootWasKernelPanicEvent();
-    if (panic_result.value_or(false)) {
-      TouchFile(base::FilePath(kKernelPanicInEventlogDetected));
+    // Kernel Panic or Hardware watchdog. If yes, touch a file along with
+    // count to notify the metrics daemon.
+    int panic_count = kernel_collector->LastRebootWasKernelPanicEvent();
+    if (panic_count > 0) {
+      util::WriteCountFileAtomically(paths::Get(kKernelPanicInEventlogDetected),
+                                     panic_count);
     }
 
-    auto watchdog_result = kernel_collector->LastRebootWasWatchdogEvent();
-    if (watchdog_result.value_or(false)) {
-      TouchFile(base::FilePath(kKernelWatchdogInEventlogDetected));
+    // Return 0 if no watchdog resets found and the count of events if found.
+    int watchdog_count = kernel_collector->LastRebootWasWatchdogEvent();
+    if (watchdog_count > 0) {
+      // Write the actual count into the file
+      util::WriteCountFileAtomically(
+          paths::Get(kKernelWatchdogInEventlogDetected), watchdog_count);
     }
-
+    kernel_collector->CommitEventLogBookmark();
     ephemeral_crash_collector->Collect();
   } else if (ephemeral_crash_collector->SkipConsent()) {
     ephemeral_crash_collector->Collect();

@@ -18,6 +18,7 @@
 
 #include "crash-reporter/constants.h"
 #include "crash-reporter/crash_collection_status.h"
+#include "crash-reporter/paths.h"
 #include "crash-reporter/test_util.h"
 
 using base::FilePath;
@@ -1086,6 +1087,58 @@ TEST_P(KernelCollectorSavedLsbTest, TestSavedLsb) {
 
   EXPECT_TRUE(test_util::DirectoryHasFileWithPatternAndContents(
       test_crash_directory(), "*.meta", test_case.expected_meta_file_content));
+}
+
+TEST_F(KernelCollectorTest, ScanEventLogMissingOrUnparsedBootIdSkipped) {
+  std::string eventlog =
+      "1 | 2026-06-01 10:00:00 | System boot\n"
+      "2 | 2026-06-01 10:01:00 | Kernel Event | Panic | 0\n";
+  ASSERT_TRUE(test_util::CreateFile(eventlog_file(), eventlog));
+  EXPECT_EQ(0, collector_.LastRebootWasKernelPanicEvent());
+}
+
+TEST_F(KernelCollectorTest, ScanEventLogExactBookmarkBoundary) {
+  paths::SetPrefixForTesting(temp_dir());
+  base::CreateDirectory(paths::Get(paths::kLastProcessedBootFile).DirName());
+  ASSERT_TRUE(
+      test_util::CreateFile(paths::Get(paths::kLastProcessedBootFile), "2"));
+
+  std::string eventlog =
+      "1 | 2026-06-01 10:00:00 | System boot | 20\n"
+      "2 | 2026-06-01 10:01:00 | Kernel Event | Panic | 0\n"
+      "3 | 2026-06-01 10:02:00 | System boot | 2\n"
+      "4 | 2026-06-01 10:03:00 | Kernel Event | Panic | 0\n"
+      "5 | 2026-06-01 10:04:00 | Hardware watchdog reset | 0\n"
+      "6 | 2026-06-01 10:05:00 | System boot | 3\n"
+      "7 | 2026-06-01 10:06:00 | Kernel Event | Panic | 0\n";
+  ASSERT_TRUE(test_util::CreateFile(eventlog_file(), eventlog));
+
+  // Should ignore boot 20 and only count panics occurring after boot 2 up to
+  // boot 3 (i.e. event 4).
+  EXPECT_EQ(1, collector_.LastRebootWasKernelPanicEvent());
+  EXPECT_EQ(1, collector_.LastRebootWasWatchdogEvent());
+  paths::SetPrefixForTesting(base::FilePath());
+}
+
+TEST_F(KernelCollectorTest, ScanEventLogAndCommitBookmark) {
+  paths::SetPrefixForTesting(temp_dir());
+  base::CreateDirectory(paths::Get(paths::kLastProcessedBootFile).DirName());
+  std::string eventlog =
+      "1 | 2026-06-01 10:00:00 | System boot | 100\n"
+      "2 | 2026-06-01 10:01:00 | Kernel Event | Panic | 0\n"
+      "3 | 2026-06-01 10:02:00 | Hardware watchdog reset | 0\n"
+      "4 | 2026-06-01 10:03:00 | System boot | 101\n"
+      "5 | 2026-06-01 10:04:00 | Kernel Event | Panic | 0\n";
+  ASSERT_TRUE(test_util::CreateFile(eventlog_file(), eventlog));
+
+  EXPECT_EQ(1, collector_.LastRebootWasKernelPanicEvent());
+  collector_.CommitEventLogBookmark();
+
+  std::string bookmark_content;
+  ASSERT_TRUE(base::ReadFileToString(paths::Get(paths::kLastProcessedBootFile),
+                                     &bookmark_content));
+  EXPECT_EQ("101", bookmark_content);
+  paths::SetPrefixForTesting(base::FilePath());
 }
 
 INSTANTIATE_TEST_SUITE_P(

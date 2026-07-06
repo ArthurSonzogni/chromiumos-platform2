@@ -29,6 +29,7 @@
 #include <base/files/file_path.h>
 #include <base/files/file_util.h>
 #include <base/json/json_reader.h>
+#include <base/strings/string_number_conversions.h>
 #include <base/strings/string_split.h>
 #include <base/strings/string_util.h>
 #include <base/values.h>
@@ -80,6 +81,21 @@ constexpr char kKernelLogOnSaveVersion[] = "crash-reporter: Saved OS version";
 }  // namespace
 
 const int kDefaultMaxUploadBytes = 1024 * 1024;
+
+bool WriteCountFileAtomically(const base::FilePath& final_path, int count) {
+  base::FilePath temp_path(final_path.value() + ".tmp");
+  if (base::WriteFile(temp_path, base::NumberToString(count))) {
+    // Only return true if the atomic move succeeds as well
+    if (base::Move(temp_path, final_path)) {
+      return true;
+    }
+    PLOG(ERROR) << "Failed to atomically rename " << temp_path.value() << " to "
+                << final_path.value();
+  } else {
+    PLOG(ERROR) << "Failed to write temporary file: " << temp_path.value();
+  }
+  return false;
+}
 
 bool IsCrashTestInProgress() {
   return base::PathExists(paths::GetAt(paths::kSystemRunStateDirectory,

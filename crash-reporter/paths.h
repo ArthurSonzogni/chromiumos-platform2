@@ -47,7 +47,8 @@ inline constexpr char kPreConsentCompletePath[] =
 // environment and command line. Developers can use this file to enable/disable
 // crash report during OOBE pre-consent.
 const char kChromeDevConfigPath[] = "/etc/chrome_dev.conf";
-
+inline constexpr char kLastProcessedBootFile[] =
+    "/var/lib/crash_reporter/last_eventlog_boot_id";
 // Directory where system configuration files are located.
 inline constexpr char kEtcDirectory[] = "/etc";
 

@@ -125,7 +125,7 @@ class GscCollectorMock : public GscCollectorBase {
               (override));
   MOCK_METHOD(GscCollectorBase::Status,
               GetGscCrashSignatureOffsetAndLength,
-              (size_t * offset_out, size_t* size_out),
+              (size_t* offset_out, size_t* size_out),
               (override));
   MOCK_METHOD(GscCollectorBase::Status,
               PersistGscCrashId,

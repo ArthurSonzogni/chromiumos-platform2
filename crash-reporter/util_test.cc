@@ -1030,4 +1030,17 @@ TEST(UtilTest, IsKernelLogOverflownShouldReturnFalse) {
                            "version\n[   32.038183] SAMPLE_LOG"));
 }
 
+TEST_F(CrashCommonUtilTest, WriteCountFileAtomically) {
+  base::FilePath count_file = test_dir_.Append("test_count");
+  EXPECT_TRUE(WriteCountFileAtomically(count_file, 42));
+  std::string content;
+  ASSERT_TRUE(base::ReadFileToString(count_file, &content));
+  EXPECT_EQ("42", content);
+  EXPECT_FALSE(base::PathExists(test_dir_.Append("test_count.tmp")));
+
+  EXPECT_TRUE(WriteCountFileAtomically(count_file, 100));
+  ASSERT_TRUE(base::ReadFileToString(count_file, &content));
+  EXPECT_EQ("100", content);
+}
+
 }  // namespace util

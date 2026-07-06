@@ -29,6 +29,7 @@
 #include <base/strings/stringprintf.h>
 #include <base/system/sys_info.h>
 #include <base/task/single_thread_task_runner.h>
+#include <brillo/files/file_util.h>
 #include <chromeos/dbus/service_constants.h>
 #include <dbus/dbus.h>
 #include <dbus/error.h>
@@ -282,11 +283,14 @@ int MetricsDaemon::Run() {
   if (CheckSystemCrash(kUncleanShutdownDetectedFile)) {
     ProcessUncleanShutdown();
   }
-  if (CheckSystemCrash(kKernelPanicInEventlogDetectedFile)) {
-    ProcessKernelPanicInEventlog();
+
+  if (base::PathExists(base::FilePath(kKernelPanicInEventlogDetectedFile))) {
+    ProcessEventLogCount(kKernelPanicInEventlogDetectedFile,
+                         kernel_panic_in_eventlog_daily_count_.get());
   }
-  if (CheckSystemCrash(kKernelWatchdogInEventlogDetectedFile)) {
-    ProcessKernelWatchdogInEventlog();
+  if (base::PathExists(base::FilePath(kKernelWatchdogInEventlogDetectedFile))) {
+    ProcessEventLogCount(kKernelWatchdogInEventlogDetectedFile,
+                         kernel_watchdog_in_eventlog_daily_count_.get());
   }
 
   // On OS version change, clear version stats (which are reported daily).
@@ -299,6 +303,37 @@ int MetricsDaemon::Run() {
   }
 
   return brillo::DBusDaemon::Run();
+}
+
+void MetricsDaemon::ProcessEventLogCount(const char* file_path,
+                                         PersistentInteger* counter) {
+  base::FilePath path(file_path);
+  std::string content;
+
+  // Attempt to read the count written by crash_reporter.
+  if (!base::ReadFileToString(path, &content)) {
+    PLOG(ERROR) << "Failed to read flag file: " << file_path;
+    return;
+  }
+
+  // We've read the data to `content`, so delete the file immediately.
+  if (!brillo::DeleteFile(path)) {
+    PLOG(ERROR) << "Failed to delete " << file_path;
+  }
+
+  // Parse and validate the content.
+  base::TrimWhitespaceASCII(content, base::TRIM_ALL, &content);
+  int count = 0;
+  if (!base::StringToInt(content, &count) || count <= 0) {
+    LOG(ERROR) << "Received invalid count data (" << content << ") from "
+               << file_path;
+    return;
+  }
+
+  // THE HAPPY PATH: Update the persistent daily counter.
+  counter->Add(count);
+  LOG(INFO) << "Successfully accumulated " << count << " event(s) from "
+            << file_path;
 }
 
 void MetricsDaemon::RunUploaderTest() {
@@ -700,14 +735,6 @@ void MetricsDaemon::ProcessUncleanShutdown() {
   unclean_shutdowns_weekly_count_->Add(1);
   any_crashes_daily_count_->Add(1);
   any_crashes_weekly_count_->Add(1);
-}
-
-void MetricsDaemon::ProcessKernelPanicInEventlog() {
-  kernel_panic_in_eventlog_daily_count_->Add(1);
-}
-
-void MetricsDaemon::ProcessKernelWatchdogInEventlog() {
-  kernel_watchdog_in_eventlog_daily_count_->Add(1);
 }
 
 bool MetricsDaemon::CheckSystemCrash(const string& crash_file) {

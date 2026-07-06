@@ -52,6 +52,8 @@ bool UseLooseCoreSizeForChromeCrashEarly();
 // the opinion on consent.
 bool IsPreConsentCompleted();
 
+bool WriteCountFileAtomically(const base::FilePath& final_path, int count);
+
 // Determines whether feedback is allowed, based on:
 // * The presence/absence of mock consent
 // * Whether this is a developer image

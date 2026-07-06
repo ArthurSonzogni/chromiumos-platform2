@@ -82,13 +82,15 @@ class KernelCollector : public CrashCollector {
   void set_arch(kernel_util::ArchKind arch) { arch_ = arch; }
   kernel_util::ArchKind arch() const { return arch_; }
 
-  // Returns true if the BIOS event log indicates that the last reboot was
+  // Returns count if the BIOS event log indicates that the last reboot was
   // caused by a kernel panic.
-  base::expected<bool, CrashCollectionStatus> LastRebootWasKernelPanicEvent();
+  int LastRebootWasKernelPanicEvent();
 
-  // Returns true if the BIOS event log indicates that the last reboot was
+  // Returns count if the BIOS event log indicates that the last reboot was
   // caused by a hardware watchdog reset.
-  base::expected<bool, CrashCollectionStatus> LastRebootWasWatchdogEvent();
+  int LastRebootWasWatchdogEvent();
+
+  void CommitEventLogBookmark();
 
   // Returns the severity level and product group of the crash.
   CrashCollector::ComputedCrashSeverity ComputeSeverity(
@@ -311,6 +313,7 @@ class KernelCollector : public CrashCollector {
   std::vector<EfiCrash> _FindDriverEfiCrashes(const char* driver_name) const;
   std::vector<EfiCrash> FindEfiCrashes() const;
   std::vector<RamoopsCrash> FindRamoopsCrashes() const;
+  int ScanEventLogForEvent(const std::string& event_name);
 
   bool is_enabled_;
   base::FilePath eventlog_path_;
@@ -318,6 +321,7 @@ class KernelCollector : public CrashCollector {
   base::FilePath bios_log_path_;
   base::FilePath watchdogsys_path_;
 
+  int current_boot_id_ = 0;  // The ID found during the latest scan
   // The architecture of kernel dump strings we are working with.
   kernel_util::ArchKind arch_;
 };

@@ -976,70 +976,78 @@ bool KernelCollector::WasKernelCrash(
   return false;
 }
 
-base::expected<bool, CrashCollectionStatus>
-KernelCollector::LastRebootWasKernelPanicEvent() {
-  if (!base::PathExists(eventlog_path_)) {
-    LOG(INFO) << "Cannot find " << eventlog_path_.value()
-              << ", skipping kernel panic event check.";
-    return false;
+void KernelCollector::CommitEventLogBookmark() {
+  if (current_boot_id_ > 0) {
+    base::FilePath bookmark_path = paths::Get(paths::kLastProcessedBootFile);
+    util::WriteCountFileAtomically(bookmark_path, current_boot_id_);
   }
-
-  std::string eventlog;
-  if (!base::ReadFileToString(eventlog_path_, &eventlog)) {
-    PLOG(ERROR) << "Unable to read " << eventlog_path_.value();
-    return false;
-  }
-
-  std::string_view piece = std::string_view(eventlog);
-  size_t last_boot = piece.rfind(kEventNameBoot);
-  if (last_boot == std::string_view::npos) {
-    return false;
-  }
-
-  // Search for Kernel Panics should be done from the logs after previous
-  // boot(penultimate_boot) to logs just before the last boot happened
-  size_t start_pos = 0;
-  if (last_boot > 0) {
-    size_t penultimate_boot = piece.rfind(kEventNameBoot, last_boot - 1);
-    if (penultimate_boot != std::string_view::npos) {
-      start_pos = penultimate_boot;
-    }
-  }
-
-  return piece.substr(start_pos, last_boot - start_pos)
-             .find(kEventNameKernelPanic) != std::string_view::npos;
 }
 
-base::expected<bool, CrashCollectionStatus>
-KernelCollector::LastRebootWasWatchdogEvent() {
+int KernelCollector::LastRebootWasKernelPanicEvent() {
+  return ScanEventLogForEvent(kEventNameKernelPanic);
+}
+
+int KernelCollector::LastRebootWasWatchdogEvent() {
+  return ScanEventLogForEvent(kEventNameWatchdog);
+}
+
+int KernelCollector::ScanEventLogForEvent(const std::string& event_name) {
   if (!base::PathExists(eventlog_path_)) {
-    LOG(INFO) << "Cannot find " << eventlog_path_.value()
-              << ", skipping watchdog event check.";
-    return false;
+    LOG(INFO) << "Cannot find " << eventlog_path_.value() << ", skipping "
+              << event_name << " check.";
+    return 0;
   }
 
   std::string eventlog;
   if (!base::ReadFileToString(eventlog_path_, &eventlog)) {
-    PLOG(ERROR) << "Unable to read " << eventlog_path_.value();
-    return false;
+    PLOG(ERROR) << "Unable to read BIOS event log: " << eventlog_path_.value();
+    return 0;
   }
 
-  std::string_view piece = std::string_view(eventlog);
-  size_t last_boot = piece.rfind(kEventNameBoot);
-  if (last_boot == std::string_view::npos) {
-    return false;
+  size_t last_boot_pos = eventlog.rfind(kEventNameBoot);
+  if (last_boot_pos == std::string_view::npos) {
+    LOG(WARNING) << "No boot entry found in BIOS event log: "
+                 << eventlog_path_.value();
+    return 0;
   }
 
-  // Search for Watchdog should be done from the logs after previous
-  // boot(penultimate_boot) to logs just before the last boot happened
-  size_t start_pos = 0;
-  if (last_boot > 0) {
-    size_t penultimate_boot = piece.rfind(kEventNameBoot, last_boot - 1);
-    if (penultimate_boot != std::string_view::npos) {
-      start_pos = penultimate_boot;
+  std::string_view current_line =
+      std::string_view(eventlog).substr(last_boot_pos);
+  if (current_boot_id_ <= 0) {
+    if (!RE2::PartialMatch(current_line, "System boot \\| (\\d+)",
+                           &current_boot_id_)) {
+      LOG(WARNING) << "Failed to parse boot ID from BIOS event log line: "
+                   << current_line << "; skipping metric check.";
+      return 0;
     }
   }
+  int last_processed_id = 0;
+  std::string last_id_str;
+  if (base::ReadFileToString(paths::Get(paths::kLastProcessedBootFile),
+                             &last_id_str)) {
+    base::TrimWhitespaceASCII(last_id_str, base::TRIM_ALL, &last_id_str);
+    base::StringToInt(last_id_str, &last_processed_id);
+  }
 
-  return piece.substr(start_pos, last_boot - start_pos)
-             .find(kEventNameWatchdog) != std::string_view::npos;
+  // Define the search window. If we have a bookmark, scan since then.
+  // Otherwise, scan entire log from the beginning.
+  size_t start_pos = 0;
+  if (last_processed_id > 0) {
+    std::string bookmark =
+        base::StringPrintf("System boot | %d\n", last_processed_id);
+    size_t bookmark_pos = eventlog.rfind(bookmark);
+    if (bookmark_pos != std::string::npos) {
+      start_pos = bookmark_pos + bookmark.length();
+    }
+  }
+  int count = 0;
+  size_t pos = eventlog.find(event_name, start_pos);
+  while (pos != std::string::npos && pos < last_boot_pos) {
+    count++;  // FOUND ONE!
+    // Move the search forward so we don't find the same one again
+    pos = eventlog.find(event_name, pos + event_name.length());
+  }
+
+  // If we reached here, the scan was successful.
+  return count;
 }
