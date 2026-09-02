@@ -286,13 +286,12 @@ void ScreenNetwork::OnGetNetworks(
   // Sort in descending order by signal strength. If the network list has
   // Ethernet, move it to the front.
   std::sort(networks_.begin(), networks_.end(),
-            [](NetworkManagerInterface::NetworkProperties lhs,
-               NetworkManagerInterface::NetworkProperties rhs) {
-              if (lhs.ssid == kShillEthernetLabel) {
-                return true;
-              }
-              if (rhs.ssid == kShillEthernetLabel) {
-                return false;
+            [](const NetworkManagerInterface::NetworkProperties& lhs,
+               const NetworkManagerInterface::NetworkProperties& rhs) {
+              const bool lhs_is_ethernet = (lhs.ssid == kShillEthernetLabel);
+              const bool rhs_is_ethernet = (rhs.ssid == kShillEthernetLabel);
+              if (lhs_is_ethernet != rhs_is_ethernet) {
+                return lhs_is_ethernet;
               }
               return lhs.strength > rhs.strength;
             });

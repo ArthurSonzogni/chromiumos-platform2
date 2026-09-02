@@ -72,6 +72,41 @@ TEST_F(ScreenNetworkTest, GetNetworksWithEthernet) {
   screen_network_.OnKeyPress(KEY_ENTER);
 }
 
+TEST_F(ScreenNetworkTest, GetNetworksWithMultipleEthernet) {
+  screen_network_.SetStateForTest(NetworkState::kDropdownOpen);
+  std::vector<NetworkManagerInterface::NetworkProperties> networks;
+  // Populate with >24 elements to exercise small-sort / introsort thresholds.
+  for (int i = 0; i < 25; ++i) {
+    networks.push_back({.ssid = kShillEthernetLabel,
+                        .strength = static_cast<uint8_t>(i),
+                        .security = shill::kSecurityNone});
+  }
+  networks.push_back(
+      {.ssid = "wifi_high", .strength = 200, .security = shill::kSecurityWpa});
+  networks.push_back(
+      {.ssid = "wifi_low", .strength = 10, .security = shill::kSecurityWpa});
+  screen_network_.OnGetNetworks(networks, nullptr);
+
+  const auto& sorted_networks = screen_network_.GetNetworksForTest();
+  ASSERT_EQ(sorted_networks.size(), 27);
+  // All 25 Ethernet entries must come first, sorted descending by strength.
+  for (int i = 0; i < 25; ++i) {
+    EXPECT_EQ(sorted_networks[i].ssid, kShillEthernetLabel);
+    if (i > 0) {
+      EXPECT_GE(sorted_networks[i - 1].strength, sorted_networks[i].strength);
+    }
+  }
+  // The remaining non-Ethernet entries must follow, sorted descending by
+  // strength.
+  EXPECT_EQ(sorted_networks[25].ssid, "wifi_high");
+  EXPECT_EQ(sorted_networks[26].ssid, "wifi_low");
+
+  // Ethernet at index 0 should forward directly.
+  screen_network_.SetIndexForTest(0);
+  EXPECT_CALL(mock_screen_controller_, OnForward(testing::_));
+  screen_network_.OnKeyPress(KEY_ENTER);
+}
+
 TEST_F(ScreenNetworkTest, GetNetworksRefresh) {
   screen_network_.SetStateForTest(NetworkState::kDropdownOpen);
   // Menu count is updated amd drop down screen is refreshed.

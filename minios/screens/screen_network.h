@@ -62,6 +62,10 @@ class ScreenNetwork : public ScreenBase,
   void SetIndexForTest(int index) { index_ = index; }
   void SetStateForTest(NetworkState state);
   NetworkState GetStateForTest() { return state_; }
+  const std::vector<NetworkManagerInterface::NetworkProperties>&
+  GetNetworksForTest() const {
+    return networks_;
+  }
 
  private:
   // Updates buttons with current selection.
