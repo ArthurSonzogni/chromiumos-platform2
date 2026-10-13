@@ -28,6 +28,7 @@ static void InitBitReader(struct H264Bitstream* br,
                           uint32_t size) {
   br->data = data;
   br->bytes_left = size;
+  br->curr_byte = 0;
   br->bits_left_in_byte = 0;
   br->prev_two_bytes = 0xFFFF;
   br->emulation_prevention_bytes = 0;
