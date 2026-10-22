@@ -4,23 +4,23 @@
 
 #include "sommelier-window.h"  // NOLINT(build/include_directory)
 
-#include <algorithm>
-#include <climits>
-#include <fstream>
 #include <assert.h>
-#include <cstdint>
 #include <wayland-client-protocol.h>
 
-#include "sommelier.h"            // NOLINT(build/include_directory)
-#include "sommelier-logging.h"    // NOLINT(build/include_directory)
-#include "sommelier-tracing.h"    // NOLINT(build/include_directory)
-#include "sommelier-transform.h"  // NOLINT(build/include_directory)
-#include "viewporter-shim.h"      // NOLINT(build/include_directory)
-#include "xcb/xcb-shim.h"
+#include <algorithm>
+#include <climits>
+#include <cstdint>
+#include <fstream>
 
 #include "aura-shell-client-protocol.h"  // NOLINT(build/include_directory)
+#include "sommelier-logging.h"           // NOLINT(build/include_directory)
+#include "sommelier-tracing.h"           // NOLINT(build/include_directory)
+#include "sommelier-transform.h"         // NOLINT(build/include_directory)
+#include "sommelier.h"                   // NOLINT(build/include_directory)
 #include "viewporter-client-protocol.h"  // NOLINT(build/include_directory)
-#include "xdg-shell-client-protocol.h"   // NOLINT(build/include_directory)
+#include "viewporter-shim.h"             // NOLINT(build/include_directory)
+#include "xcb/xcb-shim.h"
+#include "xdg-shell-client-protocol.h"  // NOLINT(build/include_directory)
 
 #ifdef QUIRKS_SUPPORT
 #include "quirks/sommelier-quirks.h"
@@ -212,14 +212,6 @@ int sl_process_pending_configure_acks(struct sl_window* window,
   return 1;
 }
 
-void sl_commit(struct sl_window* window, struct sl_host_surface* host_surface) {
-  if (sl_process_pending_configure_acks(window, host_surface)) {
-    if (host_surface) {
-      wl_surface_commit(host_surface->proxy);
-    }
-  }
-}
-
 static const struct xdg_popup_listener sl_internal_xdg_popup_listener = {
     /*configure=*/DoNothing, /*done=*/DoNothing};
 
@@ -247,7 +239,13 @@ static void sl_internal_xdg_surface_configure(void* data,
     }
 
     sl_configure_window(window);
-    sl_commit(window, host_surface);
+    if (sl_process_pending_configure_acks(window, host_surface) &&
+        host_surface) {
+      wl_surface_commit(host_surface->proxy);
+      if (host_surface->contents_width && host_surface->contents_height) {
+        window->realized = 1;
+      }
+    }
   }
 }
 
@@ -1136,6 +1134,11 @@ void sl_window_update(struct sl_window* window) {
       window->xdg_surface = nullptr;
     }
     window->realized = 0;
+    // Configures of the destroyed xdg_surface must not be acked on, or hold
+    // back the initial commit of, the surface this window is paired with next.
+    window->pending_config = {};
+    window->next_config = {};
+    window->coalesced_next_config = {};
     return;
   }
 
@@ -1349,14 +1352,31 @@ void sl_window_update(struct sl_window* window) {
                              diffy);
   }
 
+  // Drain all satisfiable pending configures before committing so the host
+  // compositor sees the ack alongside the surface state.
+  bool acked = false;
+  while (sl_process_pending_configure_acks(window, host_surface)) {
+    acked = true;
+  }
 #ifdef COMMIT_LOOP_FIX
-  sl_commit(window, host_surface);
+  // Commit when a configure was acked or when an unrealized window has no
+  // pending configure, so pre-attached buffers and initial xdg_surface roles
+  // reach the host compositor without triggering redundant commits on realized
+  // windows.
+  const bool should_commit =
+      acked || (!window->realized && !window->pending_config.serial);
 #else
-  wl_surface_commit(host_surface->proxy);
+  const bool should_commit = true;
 #endif
 
-  if (host_surface->contents_width && host_surface->contents_height) {
-    window->realized = 1;
+  if (should_commit) {
+    wl_surface_commit(host_surface->proxy);
+    // Only mark realized once the committed contents ack a pending configure
+    // (or no configure is pending).
+    if (host_surface->contents_width && host_surface->contents_height &&
+        (acked || !window->pending_config.serial)) {
+      window->realized = 1;
+    }
   }
 }
 

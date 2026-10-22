@@ -2,19 +2,21 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-#include "mock-viewporter-shim.h"  // NOLINT(build/include_directory)
-#include "testing/x11-test-base.h"
-
-#include <gmock/gmock.h>
-#include <gtest/gtest.h>
 #include <wayland-client-protocol.h>
 #include <wayland-client.h>
 #include <wayland-server-core.h>
 #include <wayland-server-protocol.h>
 #include <wayland-util.h>
+
+#include <cstdint>
+
+#include <gmock/gmock.h>
+#include <gtest/gtest.h>
 #include <xcb/xcb.h>
 #include <xcb/xproto.h>
-#include <cstdint>
+
+#include "mock-viewporter-shim.h"  // NOLINT(build/include_directory)
+#include "testing/x11-test-base.h"
 
 #ifdef QUIRKS_SUPPORT
 #include "quirks/sommelier-quirks.h"
@@ -1164,6 +1166,488 @@ TEST_F(X11Test, X11NextConfigFullscreenStateConsumedCorrectly) {
       .Times(1);
   HostEventHandler(window->xdg_surface)
       ->configure(nullptr, window->xdg_surface, 0);
+  Pump();
+}
+
+TEST_F(X11Test, PreAttachedUnpairedSurfaceCommitsAndRealizesOnWlSurfaceId) {
+  // Arrange: Create a managed X11 window that has not received WL_SURFACE_ID.
+  sl_window* window = CreateWindowWithoutRole();
+  window->frame_id = xcb.generate_id(ctx.connection);
+  window->managed = 1;
+  window->width = 200;
+  window->height = 200;
+
+  // Simulate Xwayland creating a wl_surface, attaching a 200x200 buffer, and
+  // committing on the Wayland socket before WL_SURFACE_ID arrives on X11.
+  uint32_t surface_id = SurfaceId(xwayland->CreateSurface());
+  Pump();
+  wl_resource* host_resource = wl_client_get_object(ctx.client, surface_id);
+  ASSERT_NE(host_resource, nullptr);
+  sl_host_surface* host_surface =
+      static_cast<sl_host_surface*>(wl_resource_get_user_data(host_resource));
+  ASSERT_NE(host_surface, nullptr);
+  host_surface->contents_width = 200;
+  host_surface->contents_height = 200;
+  // While the X11 window is still unpaired, sl_host_surface_commit defers
+  // committing the host surface.
+  EXPECT_CALL(mock_wayland_channel_,
+              send(testing::Not(AtLeastOneMessage(
+                  SurfaceId(host_surface->proxy), WL_SURFACE_COMMIT))))
+      .Times(testing::AtLeast(0));
+  sl_host_surface_commit(ctx.client, host_resource);
+  Pump();
+  testing::Mock::VerifyAndClearExpectations(&mock_wayland_channel_);
+
+  EXPECT_EQ(window->unpaired, 1);
+  EXPECT_EQ(window->realized, 0);
+
+  // Assert: Pairing via WL_SURFACE_ID must commit the pre-attached host surface
+  // and mark the window realized even when no xdg_surface.configure is pending.
+  EXPECT_CALL(mock_wayland_channel_,
+              send(AtLeastOneMessage(SurfaceId(host_surface->proxy),
+                                     WL_SURFACE_COMMIT)))
+      .Times(1);
+
+  // Act: Deliver WL_SURFACE_ID on X11.
+  xcb_client_message_event_t event = {};
+  event.response_type = XCB_CLIENT_MESSAGE;
+  event.format = 32;
+  event.window = window->id;
+  event.type = ctx.atoms[ATOM_WL_SURFACE_ID].value;
+  event.data.data32[0] = surface_id;
+  sl_handle_client_message(&ctx, &event);
+  Pump();
+
+  EXPECT_EQ(window->unpaired, 0);
+  EXPECT_EQ(window->paired_surface, host_surface);
+  EXPECT_EQ(host_surface->window, window);
+  EXPECT_EQ(window->realized, 1);
+
+#ifdef COMMIT_LOOP_FIX
+  // A subsequent sl_window_update on an already-realized window with no
+  // pending configure must not emit a redundant commit.
+  testing::Mock::VerifyAndClearExpectations(&mock_wayland_channel_);
+  EXPECT_CALL(mock_wayland_channel_,
+              send(testing::Not(AtLeastOneMessage(
+                  SurfaceId(host_surface->proxy), WL_SURFACE_COMMIT))))
+      .Times(testing::AtLeast(0));
+  sl_window_update(window);
+  Pump();
+#endif
+}
+
+TEST_F(X11Test, EmptyUnpairedSurfaceCommitsWithoutRealizingOnWlSurfaceId) {
+  // Arrange: Create a managed X11 window and an Xwayland wl_surface that has
+  // no buffer attached yet.
+  sl_window* window = CreateWindowWithoutRole();
+  window->frame_id = xcb.generate_id(ctx.connection);
+  window->managed = 1;
+  uint32_t surface_id = SurfaceId(xwayland->CreateSurface());
+  Pump();
+  wl_resource* host_resource = wl_client_get_object(ctx.client, surface_id);
+  ASSERT_NE(host_resource, nullptr);
+  sl_host_surface* host_surface =
+      static_cast<sl_host_surface*>(wl_resource_get_user_data(host_resource));
+  ASSERT_NE(host_surface, nullptr);
+  ASSERT_EQ(host_surface->contents_width, 0u);
+  ASSERT_EQ(host_surface->contents_height, 0u);
+
+  // Assert: Pairing via WL_SURFACE_ID must commit the surface even without
+  // contents. xdg-shell requires this initial commit of a newly assigned role,
+  // and the host compositor answers it with the first xdg_surface.configure.
+  EXPECT_CALL(mock_wayland_channel_,
+              send(AtLeastOneMessage(SurfaceId(host_surface->proxy),
+                                     WL_SURFACE_COMMIT)))
+      .Times(1);
+
+  // Act: Deliver WL_SURFACE_ID on X11.
+  xcb_client_message_event_t event = {};
+  event.response_type = XCB_CLIENT_MESSAGE;
+  event.format = 32;
+  event.window = window->id;
+  event.type = ctx.atoms[ATOM_WL_SURFACE_ID].value;
+  event.data.data32[0] = surface_id;
+  sl_handle_client_message(&ctx, &event);
+  Pump();
+
+  // A surface without contents must not make the window realized.
+  EXPECT_EQ(window->unpaired, 0);
+  EXPECT_EQ(window->realized, 0);
+}
+
+namespace {
+
+// Matches a Wayland message buffer containing an xdg_surface.ack_configure
+// request for `object_id` with `serial`.
+MATCHER_P2(AckConfigureWithSerial,
+           object_id,
+           serial,
+           std::string(negation ? "no " : "an ") +
+               "xdg_surface.ack_configure message for object ID " +
+               PrintToString(object_id) + ", serial " + PrintToString(serial)) {
+  const struct WaylandSendReceive& send = arg;
+  if (send.data_size < sizeof(uint32_t) * 3) {
+    return false;
+  }
+  for (uint32_t i = 0; i + sizeof(uint32_t) * 2 <= send.data_size;) {
+    uint32_t actual_object_id = *reinterpret_cast<uint32_t*>(send.data + i);
+    uint32_t second_word = *reinterpret_cast<uint32_t*>(send.data + i + 4);
+    uint16_t message_size_in_bytes = second_word >> 16;
+    uint16_t actual_opcode = second_word & 0xffff;
+    if (message_size_in_bytes < sizeof(uint32_t) * 2 ||
+        i + message_size_in_bytes > send.data_size) {
+      break;
+    }
+    if (object_id == actual_object_id &&
+        actual_opcode == XDG_SURFACE_ACK_CONFIGURE &&
+        message_size_in_bytes >= sizeof(uint32_t) * 3) {
+      uint32_t actual_serial = *reinterpret_cast<uint32_t*>(send.data + i + 8);
+      if (actual_serial == serial) {
+        return true;
+      }
+    }
+    i += message_size_in_bytes;
+  }
+  return false;
+}
+
+// Sends a square `size`x`size` activated xdg_toplevel.configure followed by
+// xdg_surface.configure with `serial`.
+void SendToplevelConfigure(sl_window* window, uint32_t serial, int32_t size) {
+  wl_array states;
+  wl_array_init(&states);
+  uint32_t* state =
+      static_cast<uint32_t*>(wl_array_add(&states, sizeof(uint32_t)));
+  *state = XDG_TOPLEVEL_STATE_ACTIVATED;
+
+  HostEventHandler(window->xdg_toplevel)
+      ->configure(nullptr, window->xdg_toplevel, size, size, &states);
+  HostEventHandler(window->xdg_surface)
+      ->configure(nullptr, window->xdg_surface, serial);
+  wl_array_release(&states);
+}
+
+// Queues two square xdg_surface.configure events (`first_serial` with
+// `first_size`x`first_size` in `window->pending_config`, and `second_serial`
+// with `second_size`x`second_size` in `window->next_config`) while the paired
+// surface has 0x0 contents so neither configure is acked yet.
+void QueuePendingConfigures(sl_window* window,
+                            uint32_t first_serial,
+                            int32_t first_size,
+                            uint32_t second_serial,
+                            int32_t second_size) {
+  window->managed = 1;
+  window->paired_surface->contents_width = 0;
+  window->paired_surface->contents_height = 0;
+
+  SendToplevelConfigure(window, first_serial, first_size);
+  SendToplevelConfigure(window, second_serial, second_size);
+}
+
+// Returns the Wayland object ID for `window->xdg_surface`.
+uint32_t XdgSurfaceId(sl_window* window) {
+  return wl_proxy_get_id(reinterpret_cast<wl_proxy*>(window->xdg_surface));
+}
+
+}  // namespace
+
+TEST_F(X11Test, ConfigureCommitRealizesWindowWhenSizeMatches) {
+  AdvertiseOutputs(xwayland.get(), {OutputConfig()});
+  sl_window* window = CreateToplevelWindow();
+
+  uint32_t xdg_surface_id = XdgSurfaceId(window);
+  uint32_t host_surface_id = SurfaceId(window->paired_surface->proxy);
+
+  // When a configure arrives for an unrealized managed window whose contents
+  // do not match, sl_internal_xdg_surface_configure must neither ack/commit
+  // nor mark it realized.
+  window->managed = 1;
+  window->realized = 0;
+  window->paired_surface->contents_width = 100;
+  window->paired_surface->contents_height = 100;
+  EXPECT_CALL(mock_wayland_channel_,
+              send(AllOf(testing::Not(AtLeastOneMessage(
+                             xdg_surface_id, XDG_SURFACE_ACK_CONFIGURE)),
+                         testing::Not(AtLeastOneMessage(host_surface_id,
+                                                        WL_SURFACE_COMMIT)))))
+      .Times(testing::AtLeast(0));
+  SendToplevelConfigure(window, /*serial=*/500, /*size=*/200);
+  Pump();
+  testing::Mock::VerifyAndClearExpectations(&mock_wayland_channel_);
+  EXPECT_EQ(window->pending_config.serial, 500u);
+  EXPECT_EQ(window->realized, 0);
+
+  // Clear the mismatched pending configure so the next configure is processed
+  // by sl_internal_xdg_surface_configure right away.
+  window->pending_config.serial = 0;
+
+  // When a configure arrives for an unrealized managed window whose surface
+  // already has matching non-zero contents, sl_internal_xdg_surface_configure
+  // must ack, commit, and mark the window realized.
+  window->paired_surface->contents_width = 200;
+  window->paired_surface->contents_height = 200;
+  EXPECT_CALL(
+      mock_wayland_channel_,
+      send(AllOf(AckConfigureWithSerial(xdg_surface_id, 501),
+                 AtLeastOneMessage(host_surface_id, WL_SURFACE_COMMIT))))
+      .Times(1);
+  SendToplevelConfigure(window, /*serial=*/501, /*size=*/200);
+  Pump();
+  testing::Mock::VerifyAndClearExpectations(&mock_wayland_channel_);
+  EXPECT_EQ(window->pending_config.serial, 0u);
+  EXPECT_EQ(window->realized, 1);
+
+  // An unmanaged window with 0x0 contents must remain unrealized. Because
+  // sl_internal_toplevel_configure ignores `!window->managed` (leaving
+  // `mask == 0` and `states_length == 0`), COMMIT_LOOP_FIX skips acking and
+  // committing, whereas !COMMIT_LOOP_FIX acks and commits without realizing.
+  sl_window* unmanaged = CreateToplevelWindow();
+  uint32_t unmanaged_xdg_id = XdgSurfaceId(unmanaged);
+  uint32_t unmanaged_surface_id = SurfaceId(unmanaged->paired_surface->proxy);
+  unmanaged->managed = 0;
+  unmanaged->realized = 0;
+  unmanaged->paired_surface->contents_width = 0;
+  unmanaged->paired_surface->contents_height = 0;
+#ifdef COMMIT_LOOP_FIX
+  EXPECT_CALL(mock_wayland_channel_,
+              send(AllOf(testing::Not(AtLeastOneMessage(
+                             unmanaged_xdg_id, XDG_SURFACE_ACK_CONFIGURE)),
+                         testing::Not(AtLeastOneMessage(unmanaged_surface_id,
+                                                        WL_SURFACE_COMMIT)))))
+      .Times(testing::AtLeast(0));
+#else
+  EXPECT_CALL(
+      mock_wayland_channel_,
+      send(AllOf(AckConfigureWithSerial(unmanaged_xdg_id, 502),
+                 AtLeastOneMessage(unmanaged_surface_id, WL_SURFACE_COMMIT))))
+      .Times(1);
+#endif
+  SendToplevelConfigure(unmanaged, /*serial=*/502, /*size=*/0);
+  Pump();
+#ifdef COMMIT_LOOP_FIX
+  EXPECT_EQ(unmanaged->pending_config.serial, 502u);
+#else
+  EXPECT_EQ(unmanaged->pending_config.serial, 0u);
+#endif
+  EXPECT_EQ(unmanaged->realized, 0);
+}
+
+TEST_F(X11Test, WindowUpdateAcksPendingConfigureWhenSizeMatches) {
+  AdvertiseOutputs(xwayland.get(), {OutputConfig()});
+  sl_window* window = CreateToplevelWindow();
+  const uint32_t first_serial = 456;
+  const uint32_t second_serial = 457;
+  QueuePendingConfigures(window, first_serial, /*first_size=*/200,
+                         second_serial, /*second_size=*/200);
+  Pump();
+
+  ASSERT_EQ(window->pending_config.serial, first_serial);
+  ASSERT_EQ(window->next_config.serial, second_serial);
+
+  uint32_t xdg_surface_id = XdgSurfaceId(window);
+  uint32_t host_surface_id = SurfaceId(window->paired_surface->proxy);
+
+  // When surface contents are non-zero but still do not match the configured
+  // 200x200 window size, sl_window_update must not acknowledge the pending
+  // configure or mark the window as realized.
+  window->paired_surface->contents_width = 100;
+  window->paired_surface->contents_height = 100;
+#ifdef COMMIT_LOOP_FIX
+  EXPECT_CALL(mock_wayland_channel_,
+              send(AllOf(testing::Not(AtLeastOneMessage(
+                             xdg_surface_id, XDG_SURFACE_ACK_CONFIGURE)),
+                         testing::Not(AtLeastOneMessage(host_surface_id,
+                                                        WL_SURFACE_COMMIT)))))
+      .Times(testing::AtLeast(0));
+#else
+  EXPECT_CALL(mock_wayland_channel_,
+              send(testing::Not(AtLeastOneMessage(xdg_surface_id,
+                                                  XDG_SURFACE_ACK_CONFIGURE))))
+      .Times(testing::AtLeast(0));
+#endif
+  sl_window_update(window);
+  Pump();
+  testing::Mock::VerifyAndClearExpectations(&mock_wayland_channel_);
+  EXPECT_EQ(window->pending_config.serial, first_serial);
+  EXPECT_EQ(window->next_config.serial, second_serial);
+  EXPECT_EQ(window->realized, 0);
+
+  // Once surface contents match the configured 200x200 window size,
+  // sl_window_update must acknowledge both `first_serial` and the promoted
+  // `second_serial` before committing the host surface.
+  window->paired_surface->contents_width = 200;
+  window->paired_surface->contents_height = 200;
+  EXPECT_CALL(
+      mock_wayland_channel_,
+      send(AllOf(AckConfigureWithSerial(xdg_surface_id, first_serial),
+                 AckConfigureWithSerial(xdg_surface_id, second_serial),
+                 AtLeastOneMessage(host_surface_id, WL_SURFACE_COMMIT))))
+      .Times(1);
+
+  sl_window_update(window);
+  Pump();
+  testing::Mock::VerifyAndClearExpectations(&mock_wayland_channel_);
+
+  EXPECT_EQ(window->pending_config.serial, 0u);
+  EXPECT_EQ(window->next_config.serial, 0u);
+  EXPECT_EQ(window->realized, 1);
+
+  // If a subsequent pair of configures has different sizes (200x200 followed by
+  // 300x300), a 200x200 buffer must acknowledge only the first serial, mark the
+  // window realized, and leave the promoted 300x300 configure pending until a
+  // 300x300 buffer is attached.
+  const uint32_t third_serial = second_serial + 1;
+  const uint32_t fourth_serial = second_serial + 2;
+  window->realized = 0;
+  QueuePendingConfigures(window, third_serial, /*first_size=*/200,
+                         fourth_serial, /*second_size=*/300);
+  Pump();
+  ASSERT_EQ(window->pending_config.serial, third_serial);
+  ASSERT_EQ(window->next_config.serial, fourth_serial);
+  ASSERT_EQ(window->realized, 0);
+
+  window->paired_surface->contents_width = 200;
+  window->paired_surface->contents_height = 200;
+  EXPECT_CALL(
+      mock_wayland_channel_,
+      send(AllOf(
+          AckConfigureWithSerial(xdg_surface_id, third_serial),
+          testing::Not(AckConfigureWithSerial(xdg_surface_id, fourth_serial)),
+          AtLeastOneMessage(host_surface_id, WL_SURFACE_COMMIT))))
+      .Times(1);
+  sl_window_update(window);
+  Pump();
+  testing::Mock::VerifyAndClearExpectations(&mock_wayland_channel_);
+
+  EXPECT_EQ(window->pending_config.serial, fourth_serial);
+  EXPECT_EQ(window->next_config.serial, 0u);
+  EXPECT_EQ(window->realized, 1);
+
+  // A repeated sl_window_update while contents still do not match the promoted
+  // 300x300 configure must not acknowledge `fourth_serial` (and under
+  // COMMIT_LOOP_FIX must not emit a redundant commit on the realized window).
+#ifdef COMMIT_LOOP_FIX
+  EXPECT_CALL(mock_wayland_channel_,
+              send(AllOf(testing::Not(AtLeastOneMessage(
+                             xdg_surface_id, XDG_SURFACE_ACK_CONFIGURE)),
+                         testing::Not(AtLeastOneMessage(host_surface_id,
+                                                        WL_SURFACE_COMMIT)))))
+      .Times(testing::AtLeast(0));
+#else
+  EXPECT_CALL(mock_wayland_channel_,
+              send(testing::Not(AtLeastOneMessage(xdg_surface_id,
+                                                  XDG_SURFACE_ACK_CONFIGURE))))
+      .Times(testing::AtLeast(0));
+#endif
+  sl_window_update(window);
+  Pump();
+  testing::Mock::VerifyAndClearExpectations(&mock_wayland_channel_);
+  EXPECT_EQ(window->pending_config.serial, fourth_serial);
+
+  // Once a 300x300 buffer is attached, sl_window_update must acknowledge
+  // `fourth_serial` and commit the host surface.
+  window->paired_surface->contents_width = 300;
+  window->paired_surface->contents_height = 300;
+  EXPECT_CALL(
+      mock_wayland_channel_,
+      send(AllOf(
+          AckConfigureWithSerial(xdg_surface_id, fourth_serial),
+          testing::Not(AckConfigureWithSerial(xdg_surface_id, third_serial)),
+          AtLeastOneMessage(host_surface_id, WL_SURFACE_COMMIT))))
+      .Times(1);
+  sl_window_update(window);
+  Pump();
+
+  EXPECT_EQ(window->pending_config.serial, 0u);
+  EXPECT_EQ(window->next_config.serial, 0u);
+  EXPECT_EQ(window->realized, 1);
+}
+
+TEST_F(X11Test, UnpairingDropsConfiguresOfDestroyedXdgSurface) {
+  AdvertiseOutputs(xwayland.get(), {OutputConfig()});
+  sl_window* window = CreateToplevelWindow();
+
+  // Arrange: Leave `first_serial` applied (resizing the window to 200x200) but
+  // not acked, with `second_serial` queued behind it.
+  const uint32_t first_serial = 600;
+  const uint32_t second_serial = 601;
+  QueuePendingConfigures(window, first_serial, /*first_size=*/200,
+                         second_serial, /*second_size=*/300);
+  Pump();
+  ASSERT_EQ(window->pending_config.serial, first_serial);
+  ASSERT_EQ(window->next_config.serial, second_serial);
+
+  // Act: Unpair the window, as UnmapNotify and wl_surface destruction do.
+  window->host_surface_id = 0;
+  sl_window_update(window);
+  Pump();
+
+  // Assert: The configures are gone along with the xdg_surface.
+  EXPECT_EQ(window->xdg_surface, nullptr);
+  EXPECT_EQ(window->pending_config.serial, 0u);
+  EXPECT_EQ(window->next_config.serial, 0u);
+
+  // Act: Pair the window with a new surface that already has a 200x200 buffer
+  // attached.
+  uint32_t surface_id = SurfaceId(xwayland->CreateSurface());
+  Pump();
+  wl_resource* host_resource = wl_client_get_object(ctx.client, surface_id);
+  ASSERT_NE(host_resource, nullptr);
+  sl_host_surface* host_surface =
+      static_cast<sl_host_surface*>(wl_resource_get_user_data(host_resource));
+  ASSERT_NE(host_surface, nullptr);
+  host_surface->contents_width = 200;
+  host_surface->contents_height = 200;
+  window->host_surface_id = surface_id;
+  sl_window_update(window);
+
+  // Assert: The new surface is committed and realized without acking a serial
+  // of the destroyed xdg_surface on the new one.
+  EXPECT_CALL(
+      mock_wayland_channel_,
+      send(AllOf(
+          AtLeastOneMessage(SurfaceId(host_surface->proxy), WL_SURFACE_COMMIT),
+          testing::Not(AtLeastOneMessage(XdgSurfaceId(window),
+                                         XDG_SURFACE_ACK_CONFIGURE)))))
+      .Times(1);
+  Pump();
+  EXPECT_EQ(window->pending_config.serial, 0u);
+  EXPECT_EQ(window->realized, 1);
+}
+
+TEST_F(X11Test, UnpairingDropsConfigureCoalescedBehindEventBarrier) {
+  // Arrange
+  ctx.enable_x11_move_windows = true;
+  AdvertiseOutputs(xwayland.get(), {OutputConfig()});
+  sl_window* window = CreateToplevelWindow();
+  window->managed = 1;  // pretend window is mapped
+
+  // A ConfigureRequest with a position sets up the event barrier, which
+  // coalesces the xdg_surface.configure that follows.
+  xcb_configure_request_event_t configure = {
+      .response_type = XCB_CONFIGURE_REQUEST,
+      .sequence = 123,
+      .parent = window->frame_id,
+      .window = window->id,
+      .x = 10,
+      .y = 20,
+      .value_mask = XCB_CONFIG_WINDOW_X | XCB_CONFIG_WINDOW_Y};
+  sl_handle_configure_request(&ctx, &configure);
+  wl_callback* barrier = window->configure_event_barrier;
+  ASSERT_NE(barrier, nullptr);
+  SendToplevelConfigure(window, /*serial=*/700, /*size=*/200);
+  ASSERT_EQ(window->coalesced_next_config.serial, 700u);
+
+  // Act: Unpair the window before the host compositor reaches the barrier.
+  window->host_surface_id = 0;
+  sl_window_update(window);
+
+  // Assert: Reaching the barrier finds no configure to apply to the destroyed
+  // xdg_surface.
+  EXPECT_EQ(window->coalesced_next_config.serial, 0u);
+  HostEventHandler(barrier)->done(nullptr, barrier, /*serial=*/701);
+  EXPECT_EQ(window->configure_event_barrier, nullptr);
+  EXPECT_EQ(window->pending_config.serial, 0u);
   Pump();
 }
 
