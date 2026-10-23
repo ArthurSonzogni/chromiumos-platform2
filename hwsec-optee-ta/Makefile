@@ -23,6 +23,7 @@ CFLAGS+=-I../../third_party/
 
 # Remove the unused function
 CFLAGS += -fdata-sections -ffunction-sections
+CFLAGS += -Werror -fanalyzer
 LDADD += --gc-sections
 
 -include $(TA_DEV_KIT_DIR)/mk/ta_dev_kit.mk

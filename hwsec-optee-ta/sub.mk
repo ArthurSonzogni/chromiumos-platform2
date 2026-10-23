@@ -10,3 +10,4 @@ srcs-y += hwsec_cmd.c
 srcs-y += hwsec_space.c
 
 srcs-y += ../../third_party/tpm2/tpm_generated.c
+cflags-remove-../../third_party/tpm2/tpm_generated.c-y += -Werror

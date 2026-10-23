@@ -17,6 +17,7 @@
 
 TEE_Result HwsecSelfTest(uint32_t param_types,
                          TEE_Param params[TEE_NUM_PARAMS]) {
+  (void)params;
   uint32_t ptypes = TEE_PARAM_TYPES(TEE_PARAM_TYPE_NONE, TEE_PARAM_TYPE_NONE,
                                     TEE_PARAM_TYPE_NONE, TEE_PARAM_TYPE_NONE);
 

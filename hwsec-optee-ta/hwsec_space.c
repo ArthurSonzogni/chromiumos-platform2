@@ -18,10 +18,10 @@
 
 #define NAME_CACHE_SIZE 2
 
-const static uint16_t kCounterDataSize = 8;
+static const uint16_t kCounterDataSize = 8;
 
 // The counter attributes: https://crrev.com/c/3319028
-const static TPMA_NV kCounterAttr = {
+static const TPMA_NV kCounterAttr = {
     .TPMA_NV_COUNTER = 1,
     .TPMA_NV_ORDERLY = 1,
     .TPMA_NV_AUTHREAD = 1,
