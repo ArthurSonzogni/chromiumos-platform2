@@ -1,5 +1,4 @@
 include chromiumos/owners:v1:/platform/OWNERS.storage
 
 hashimoto@chromium.org
-jorgelo@chromium.org
 oka@chromium.org
