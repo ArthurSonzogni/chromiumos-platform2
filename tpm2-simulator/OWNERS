@@ -2,5 +2,5 @@
 include chromiumos/owners:v1:/firmware/OWNERS.cros_gsc
 
 apronin@chromium.org
-sukhomlinov@chromium.org
+sukhomlinov@google.com
 yich@google.com
