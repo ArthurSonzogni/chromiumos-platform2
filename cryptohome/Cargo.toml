@@ -1,0 +1,25 @@
+[package]
+name = "cryptohome"
+version = "0.1.0"
+authors = ["The ChromiumOS Authors"]
+edition = "2021"
+build = "cli/build.rs"
+
+[[bin]]
+name = "cryptohome"
+path = "cli/main.rs"
+
+[build-dependencies]
+protobuf = "3.2"
+protobuf-codegen = "3.2"
+protobuf-parse = "3.2"
+
+[dependencies]
+anyhow = "1.0"
+dbus = "0.9"
+hex = "0.4"
+log = "0.4"
+nix = { version = "0.29", features = ["term"] }
+openssl = "0.10"
+protobuf = "3.2"
+system_api = { path = "../system_api" }  # provided by ebuild

@@ -7,9 +7,9 @@ import("//common-mk/proto_library.gni")
 
 group("all") {
   deps = [
-    ":cryptohome",
     ":cryptohome-namespace-mounter",
     ":cryptohome-path",
+    ":cryptohome_cli_ffi",
     ":cryptohomed",
     ":homedirs_initializer",
     ":install_dbus_config",
@@ -87,34 +87,19 @@ action("print_proto_library") {
          ] + inputs
 }
 
-# Main programs.
-executable("cryptohome") {
-  sources = [ "cryptohome.cc" ]
-  sources += get_target_outputs(":print_proto_library")
+static_library("cryptohome_cli_ffi") {
+  sources = [
+    "cli/ffi.cc",
+    "pkcs11_init.cc",
+  ]
+  configs -= [ "//common-mk:use_thin_archive" ]
   configs += [
-    ":local_print_proto_include",
+    "//common-mk:nouse_thin_archive",
     ":target_defaults",
   ]
-  libs = [
-    "chaps",
-    "keyutils",
-    "policy",
-    "pthread",
-  ]
-  deps = [
-    ":print_proto_library",
-    "libs:cryptohome-proto",
-    "libs:libcrostpm",
-    "libs:libcryptohome",
-  ]
-  pkg_deps = [
-    "dbus-1",
-    "libmetrics",
-    "libuser_data_auth-client",
-  ]
-  install_path = "sbin"
 }
 
+# Main programs.
 executable("cryptohome-path") {
   sources = [ "cryptohome_path.cc" ]
   pkg_deps = [
