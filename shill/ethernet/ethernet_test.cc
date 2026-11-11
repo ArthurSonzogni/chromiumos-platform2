@@ -115,6 +115,8 @@ class EthernetTest : public testing::Test {
 
   void SetUp() override {
     ethernet_->rtnl_handler_ = &rtnl_handler_;
+    ethernet_->eap_reauth_gateway_prober_ =
+        net_base::NeighborProber::Create(ifindex_, &rtnl_handler_);
 
     auto dhcp_controller_factory =
         std::make_unique<MockDHCPControllerFactory>();
@@ -228,6 +230,12 @@ class EthernetTest : public testing::Test {
   bool GetIsEapAuthenticated() { return ethernet_->is_eap_authenticated_; }
   void SetIsEapAuthenticated(bool is_eap_authenticated) {
     ethernet_->is_eap_authenticated_ = is_eap_authenticated;
+  }
+  void InvokeUpdateEapAuthenticationStatus(bool is_eap_authenticated) {
+    ethernet_->UpdateEapAuthenticationStatus(is_eap_authenticated);
+  }
+  bool GetAwaitingEapReauthGatewayCheck() {
+    return ethernet_->eap_reauth_gateway_prober_->IsProbing();
   }
   bool GetIsEapDetected() { return ethernet_->is_eap_detected_; }
   void SetIsEapDetected(bool is_eap_detected) {
@@ -675,7 +683,7 @@ TEST_F(EthernetTest, ReportEapEventAuthFailure) {
   // This combination of status and parameter should set
   // is_eap_authenticated_ == false, failure == kFailurePinMissing, and should
   // set metric to Metrics::kEapEventPinMissing.
-  ethernet_->SetIsEapAuthenticated(true);
+  ethernet_->UpdateEapAuthenticationStatus(true);
   const std::string kEAPStatus("eap parameter needed");
   const std::string kEAPParameter("PIN");
   EXPECT_CALL(
@@ -706,7 +714,7 @@ TEST_F(EthernetTest, ReportEapEventAuthSuccessful) {
   // This combination of status and parameter should set
   // is_eap_authenticated_ == true and should set metric
   // to Metrics::kEapEventAuthCompletedSuccess.
-  ethernet_->SetIsEapAuthenticated(false);
+  ethernet_->UpdateEapAuthenticationStatus(false);
   const std::string kEAPStatus("completion");
   const std::string kEAPParameter("success");
   EXPECT_CALL(
@@ -1029,6 +1037,110 @@ TEST_F(EthernetTest, ReachabilityEvent_DNSServers) {
                                          kIPv6Addr, Role::kDnsServer,
                                          Status::kReachable);
   Mock::VerifyAndClearExpectations(mock_network);
+}
+
+TEST_F(EthernetTest, EapReauthGatewayProbeAndRestartOnFailure) {
+  using Role = patchpanel::Client::NeighborRole;
+  using Status = patchpanel::Client::NeighborStatus;
+
+  StartEthernet();
+  SetLinkUp(true);
+  SetService(mock_service_);
+  SetIsEapAuthenticated(true);
+
+  auto mock_network = SetMockNetwork();
+  ON_CALL(*mock_network, IsConnected()).WillByDefault(Return(true));
+  ON_CALL(*mock_network, HasInternetConnectivity())
+      .WillByDefault(Return(false));
+  SelectService(mock_service_);
+
+  net_base::NetworkConfig network_config;
+  network_config.ipv4_address =
+      *net_base::IPv4CIDR::CreateFromStringAndPrefix("192.168.1.100", 24);
+  network_config.ipv4_gateway = kIPv4Addr.ToIPv4Address();
+  mock_network->set_dhcp_network_config_for_testing(network_config);
+
+  // Completing EAP re-authentication while already authenticated starts the
+  // post-reauth gateway reachability check without immediately dropping the
+  // connection.
+  EXPECT_CALL(*mock_network, Stop()).Times(0);
+  EXPECT_CALL(*mock_network, Start(_)).Times(0);
+  InvokeUpdateEapAuthenticationStatus(true);
+  EXPECT_TRUE(GetAwaitingEapReauthGatewayCheck());
+
+  // After the initial delay, Ethernet sends an RTNL NUD_PROBE message for the
+  // configured gateway.
+  EXPECT_CALL(rtnl_handler_, ProbeNeighbor(ifindex_, kIPv4Addr))
+      .WillOnce(Return(true));
+  dispatcher_.task_environment().FastForwardBy(
+      Ethernet::kPostEapReauthGatewayProbeInitialDelay);
+  Mock::VerifyAndClearExpectations(&rtnl_handler_);
+
+  // A gateway NUD failure during the post-reauth check restarts the network
+  // connection and cancels remaining probes.
+  EXPECT_CALL(*mock_network, RequestNetworkValidation).Times(0);
+  EXPECT_CALL(*mock_network, Stop());
+  EXPECT_CALL(*mock_network, Start(_));
+  ethernet_->OnNeighborReachabilityEvent(
+      ethernet_->interface_index(), kIPv4Addr, Role::kGateway, Status::kFailed);
+  EXPECT_FALSE(GetAwaitingEapReauthGatewayCheck());
+  Mock::VerifyAndClearExpectations(mock_network);
+
+  EXPECT_CALL(rtnl_handler_, ProbeNeighbor(_, _)).Times(0);
+  dispatcher_.task_environment().FastForwardBy(
+      Ethernet::kPostEapReauthGatewayProbeInterval *
+      Ethernet::kPostEapReauthGatewayProbeMaxAttempts);
+
+  StopEthernet();
+}
+
+TEST_F(EthernetTest, EapReauthGatewayProbeExpiresWhenGatewayRemainsReachable) {
+  using Role = patchpanel::Client::NeighborRole;
+  using Status = patchpanel::Client::NeighborStatus;
+
+  StartEthernet();
+  SetLinkUp(true);
+  SetService(mock_service_);
+  SetIsEapAuthenticated(true);
+
+  auto mock_network = SetMockNetwork();
+  ON_CALL(*mock_network, IsConnected()).WillByDefault(Return(true));
+  ON_CALL(*mock_network, HasInternetConnectivity()).WillByDefault(Return(true));
+  SelectService(mock_service_);
+
+  net_base::NetworkConfig network_config;
+  network_config.ipv4_address =
+      *net_base::IPv4CIDR::CreateFromStringAndPrefix("192.168.1.100", 24);
+  network_config.ipv4_gateway = kIPv4Addr.ToIPv4Address();
+  mock_network->set_dhcp_network_config_for_testing(network_config);
+
+  InvokeUpdateEapAuthenticationStatus(true);
+  EXPECT_TRUE(GetAwaitingEapReauthGatewayCheck());
+
+  EXPECT_CALL(rtnl_handler_, ProbeNeighbor(ifindex_, kIPv4Addr))
+      .Times(Ethernet::kPostEapReauthGatewayProbeMaxAttempts)
+      .WillRepeatedly(Return(true));
+  dispatcher_.task_environment().FastForwardBy(
+      Ethernet::kPostEapReauthGatewayProbeInitialDelay +
+      Ethernet::kPostEapReauthGatewayProbeInterval *
+          Ethernet::kPostEapReauthGatewayProbeMaxAttempts);
+  EXPECT_FALSE(GetAwaitingEapReauthGatewayCheck());
+  Mock::VerifyAndClearExpectations(&rtnl_handler_);
+
+  // Once the post-reauth check window has expired, a gateway reachability
+  // failure only triggers network validation instead of restarting the
+  // connection.
+  EXPECT_CALL(*mock_network, Stop()).Times(0);
+  EXPECT_CALL(*mock_network, Start(_)).Times(0);
+  EXPECT_CALL(
+      *mock_network,
+      RequestNetworkValidation(
+          NetworkMonitor::ValidationReason::kEthernetGatewayUnreachable));
+  ethernet_->OnNeighborReachabilityEvent(
+      ethernet_->interface_index(), kIPv4Addr, Role::kGateway, Status::kFailed);
+  Mock::VerifyAndClearExpectations(mock_network);
+
+  StopEthernet();
 }
 
 }  // namespace shill

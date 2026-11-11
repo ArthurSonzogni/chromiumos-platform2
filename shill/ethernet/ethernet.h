@@ -15,8 +15,10 @@
 #include <base/cancelable_callback.h>
 #include <base/files/file_path.h>
 #include <base/memory/weak_ptr.h>
+#include <base/time/time.h>
 #include <chromeos/net-base/ip_address.h>
 #include <chromeos/net-base/mac_address.h>
+#include <chromeos/net-base/neighbor_prober.h>
 #include <chromeos/net-base/socket.h>
 #include <chromeos/patchpanel/dbus/client.h>
 
@@ -40,6 +42,22 @@ class SupplicantProcessProxyInterface;
 
 class Ethernet : public Device, public SupplicantEventDelegateInterface {
  public:
+  // Delay before the first gateway NUD probe after an 802.1X re-authentication,
+  // giving the authenticator switch time after sending EAP-Success to reprogram
+  // port VLAN membership and L2 forwarding state before the first ARP/NDP probe
+  // is sent.
+  static constexpr base::TimeDelta kPostEapReauthGatewayProbeInitialDelay =
+      base::Seconds(1);
+  // Interval between subsequent gateway NUD probes after an 802.1X
+  // re-authentication. Chosen to exceed the Linux kernel's default NUD probe
+  // duration (ucast_probes=3 * retrans_time_ms=1000ms = ~3s) so each kernel
+  // probe cycle completes before the next NUD_PROBE request is issued.
+  static constexpr base::TimeDelta kPostEapReauthGatewayProbeInterval =
+      base::Seconds(5);
+  // Maximum number of gateway NUD probes to send after an 802.1X
+  // re-authentication to accommodate slower switch/RADIUS CoA VLAN transitions.
+  static constexpr int kPostEapReauthGatewayProbeMaxAttempts = 3;
+
   Ethernet(Manager* manager,
            const std::string& link_name,
            std::optional<net_base::MacAddress> mac_address,
@@ -118,6 +136,8 @@ class Ethernet : public Device, public SupplicantEventDelegateInterface {
   // in raw hex format.
   std::string DeviceStorageSuffix() const override;
 
+  void DropConnection() override;
+
   // Return a pointer to the EthernetProvider for Ethernet devices.
   EthernetProvider* GetProvider();
 
@@ -138,8 +158,18 @@ class Ethernet : public Device, public SupplicantEventDelegateInterface {
   // Start the EAP authentication process.
   bool StartEapAuthentication();
 
-  // Change our EAP authentication state.
-  void SetIsEapAuthenticated(bool is_eap_authenticated);
+  // Update our EAP authentication status and restart or re-verify the
+  // connection as needed.
+  void UpdateEapAuthenticationStatus(bool is_eap_authenticated);
+
+  // Starts the post-EAP-reauthentication gateway reachability check
+  // (b/581820172). When an already-authenticated 802.1X link completes
+  // re-authentication (e.g., on user login switching from a device certificate
+  // to a user certificate), the authenticator switch may transparently move the
+  // port to a different VLAN without dropping carrier link. Probing the
+  // current gateway via kernel NUD and restarting the network if the gateway
+  // becomes unreachable recovers IP connectivity on the new VLAN.
+  void StartPostEapReauthGatewayCheck();
 
   // Callback tasks run as a result of event delegate methods.
   void CertificationTask(const std::string& subject, uint32_t depth);
@@ -205,6 +235,13 @@ class Ethernet : public Device, public SupplicantEventDelegateInterface {
 
   // Track whether we have completed EAP authentication successfully.
   bool is_eap_authenticated_;
+
+  // Probes gateway L2 reachability following an EAP re-authentication on an
+  // already-authenticated connection. Started in StartPostEapReauthGatewayCheck
+  // and stopped when the probe window expires, when a gateway NUD failure
+  // triggers a connection restart, when the service disconnects, or when the
+  // EAP authentication state changes.
+  std::unique_ptr<net_base::NeighborProber> eap_reauth_gateway_prober_;
 
   // Track whether an EAP authenticator has been detected on this link.
   bool is_eap_detected_;

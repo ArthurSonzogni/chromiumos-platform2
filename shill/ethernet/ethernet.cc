@@ -13,6 +13,7 @@
 #include <set>
 #include <string_view>
 #include <utility>
+#include <vector>
 
 #include <base/check.h>
 #include <base/containers/fixed_flat_map.h>
@@ -123,6 +124,8 @@ Ethernet::Ethernet(Manager* manager,
       link_up_(false),
       bus_type_(GetDeviceBusType()),
       is_eap_authenticated_(false),
+      eap_reauth_gateway_prober_(
+          net_base::NeighborProber::Create(interface_index)),
       is_eap_detected_(false),
       eap_listener_(std::make_unique<EapListener>(interface_index, link_name)),
       weak_ptr_factory_(this) {
@@ -223,7 +226,7 @@ void Ethernet::LinkEvent(unsigned int flags, unsigned int change) {
     adaptor()->EmitBoolChanged(kEapAuthenticatorDetectedProperty,
                                is_eap_detected_);
     GetEapProvider()->ClearCredentialChangeCallback(this);
-    SetIsEapAuthenticated(false);
+    UpdateEapAuthenticationStatus(false);
     StopSupplicant();
     eap_listener_->Stop();
   }
@@ -281,6 +284,11 @@ void Ethernet::DisconnectFrom(EthernetService* service) {
   CHECK(service == service_.get())
       << "Ethernet was asked to disconnect the wrong service?";
   DropConnection();
+}
+
+void Ethernet::DropConnection() {
+  eap_reauth_gateway_prober_->Stop();
+  Device::DropConnection();
 }
 
 EthernetProvider* Ethernet::GetProvider() {
@@ -453,13 +461,18 @@ void Ethernet::StopSupplicant() {
   }
   supplicant_network_path_ = RpcIdentifier("");
   supplicant_interface_path_ = RpcIdentifier("");
-  SetIsEapAuthenticated(false);
+  UpdateEapAuthenticationStatus(false);
 }
 
-void Ethernet::SetIsEapAuthenticated(bool is_eap_authenticated) {
+void Ethernet::UpdateEapAuthenticationStatus(bool is_eap_authenticated) {
   if (is_eap_authenticated == is_eap_authenticated_) {
+    if (is_eap_authenticated) {
+      StartPostEapReauthGatewayCheck();
+    }
     return;
   }
+
+  eap_reauth_gateway_prober_->Stop();
 
   // If our EAP authentication state changes, we have now joined a different
   // network.  Restart the DHCP process and any other connection state.
@@ -470,6 +483,39 @@ void Ethernet::SetIsEapAuthenticated(bool is_eap_authenticated) {
   is_eap_authenticated_ = is_eap_authenticated;
   adaptor()->EmitBoolChanged(kEapAuthenticationCompletedProperty,
                              is_eap_authenticated_);
+}
+
+void Ethernet::StartPostEapReauthGatewayCheck() {
+  if (!GetPrimaryNetwork() || !GetPrimaryNetwork()->IsConnected()) {
+    LOG(INFO) << *this << " " << __func__
+              << ": Network not connected, skipping gateway check.";
+    return;
+  }
+  if (service_ && service_->link_monitor_disabled()) {
+    LOG(INFO) << *this << " " << __func__
+              << ": Link monitoring disabled, skipping gateway check.";
+    return;
+  }
+  const net_base::NetworkConfig& network_config =
+      GetPrimaryNetwork()->GetNetworkConfig();
+  std::vector<net_base::IPAddress> gateways;
+  gateways.reserve(2);
+  if (network_config.ipv4_address && network_config.ipv4_gateway) {
+    gateways.emplace_back(*network_config.ipv4_gateway);
+  }
+  if (!network_config.ipv6_addresses.empty() && network_config.ipv6_gateway) {
+    gateways.emplace_back(*network_config.ipv6_gateway);
+  }
+  if (gateways.empty()) {
+    LOG(INFO) << *this << " " << __func__
+              << ": No gateway configured, skipping gateway check.";
+    return;
+  }
+  LOG(INFO) << *this << " " << __func__ << ": Starting gateway probe.";
+  eap_reauth_gateway_prober_->Start(std::move(gateways),
+                                    kPostEapReauthGatewayProbeInterval,
+                                    kPostEapReauthGatewayProbeMaxAttempts,
+                                    kPostEapReauthGatewayProbeInitialDelay);
 }
 
 void Ethernet::CertificationTask(const std::string& subject, uint32_t depth) {
@@ -487,11 +533,11 @@ void Ethernet::EAPEventTask(const std::string& status,
   if (eap_state_handler_.ParseStatus(status, parameter, &failure,
                                      &metrics_eap_event)) {
     LOG(INFO) << *this << " " << __func__ << ": EAP authentication success";
-    SetIsEapAuthenticated(true);
+    UpdateEapAuthenticationStatus(true);
   } else if (failure != Service::Service::kFailureNone) {
     LOG(WARNING) << *this << " " << __func__ << ": EAP authentication failure: "
                  << Service::ConnectFailureToString(failure);
-    SetIsEapAuthenticated(false);
+    UpdateEapAuthenticationStatus(false);
   }
   GetEapService()->eap()->ReportEapEventMetric(
       metrics(), GetEapService()->GetCACertExperimentPhase(),
@@ -920,6 +966,24 @@ void Ethernet::OnNeighborReachabilityEvent(
     LOG(INFO)
         << *this << " " << __func__
         << ": Network was disconnected, ignoring neighbor reachability event";
+    return;
+  }
+
+  // If gateway reachability fails during the post-EAP-reauthentication check
+  // window, the authenticator switch likely moved the port to a new VLAN
+  // (b/581820172). Restart the full Service connection via DisconnectFrom() +
+  // ConnectTo() (rather than only stopping and starting the PrimaryNetwork
+  // directly) so that EthernetService's state is also reset from
+  // Online/Connected back through Idle -> Configuring while DHCP and IPv6
+  // provisioning run on the new VLAN, matching UpdateEapAuthenticationStatus()
+  // and set_mac_address().
+  if (status == Status::kFailed && eap_reauth_gateway_prober_->IsProbing()) {
+    LOG(INFO) << *this << " " << __func__
+              << ": Gateway reachability failed after EAP re-authentication; "
+                 "restarting network connection.";
+    eap_reauth_gateway_prober_->Stop();
+    DisconnectFrom(service_.get());
+    ConnectTo(service_.get());
     return;
   }
 
