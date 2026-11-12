@@ -59,7 +59,10 @@ SpeechRecognizerEventFromProto(const SodaResponse& soda_response) {
         SpeechRecognizerEvent::NewEndpointerEvent(
             internal::EndpointerEventFromProto(soda_response));
   } else if (soda_response.soda_type() ==
-             SodaResponse::LOGS_ONLY_ARTIFICIAL_MESSAGE) {
+                 SodaResponse::LOGS_ONLY_ARTIFICIAL_MESSAGE ||
+             soda_response.soda_type() == SodaResponse::TFLITE_DELEGATE_INFO) {
+    // TFLITE_DELEGATE_INFO is sent once per pipeline load for Chrome's UMA;
+    // ChromeOS has no use for it.
     return std::nullopt;
   } else if (soda_response.soda_type() == SodaResponse::LANGID) {
     speech_recognizer_event =

@@ -43,6 +43,14 @@ TEST(SodaProtoMojomConversionTest, AudioLevelsTest) {
   EXPECT_FALSE(IsShutdownSodaResponse(response));
 }
 
+TEST(SodaProtoMojomConversionTest, TfLiteDelegateInfoIsIgnored) {
+  SodaResponse response;
+  response.set_soda_type(SodaResponse::TFLITE_DELEGATE_INFO);
+  response.mutable_tflite_delegate_info()->set_tflite_session_count(2);
+  response.mutable_tflite_delegate_info()->set_delegated_session_count(1);
+  EXPECT_FALSE(SpeechRecognizerEventFromProto(response).has_value());
+}
+
 TEST(SodaProtoMojomConversionTest, PartialResultsTest) {
   SodaResponse response;
   response.set_soda_type(SodaResponse::RECOGNITION);

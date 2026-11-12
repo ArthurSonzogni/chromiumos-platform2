@@ -91,7 +91,9 @@ proto_library("ml_handwriting_proto") {
 }
 
 proto_library("ml_soda_proto") {
-  proto_in_dir = "${sysroot}/usr/include/chromeos/libsoda/proto"
+  # A proto2 copy of the edition-2024 proto in the libsoda tarball, which
+  # ChromeOS protobuf can't compile. See proto/convert_soda_proto.py.
+  proto_in_dir = "./proto/"
   proto_out_dir = "chrome/knowledge/soda/"
   sources = [ "${proto_in_dir}/extended_soda_api.proto" ]
 }
