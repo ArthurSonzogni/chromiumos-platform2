@@ -1259,7 +1259,7 @@ void Service::ChildExited() {
 
     if (iter != vms_.end()) {
       // Notify that the VM has exited.
-      NotifyVmStopped(iter->first, iter->second->GetInfo().cid, VM_EXITED);
+      NotifyVmStopped(iter->first, iter->second->GetInfo(), VM_EXITED);
 
       // Now remove it from the vm list.
       vms_.erase(iter);
@@ -1931,7 +1931,7 @@ bool Service::StopVmInternal(const VmId& vm_id, VmStopReason reason) {
   VmBaseImpl::Info info = vm->GetInfo();
 
   // Notify that we are about to stop a VM.
-  NotifyVmStopping(vm_id, info.cid);
+  NotifyVmStopping(vm_id, info);
 
   if (info.type != apps::VmType::PLUGIN_VM) {
     metrics::DurationRecorder duration_recorder(
@@ -1943,7 +1943,7 @@ bool Service::StopVmInternal(const VmId& vm_id, VmStopReason reason) {
   }
 
   // Notify that we have stopped a VM.
-  NotifyVmStopped(vm_id, info.cid, reason);
+  NotifyVmStopped(vm_id, info, reason);
 
   vms_.erase(iter);
   return true;
@@ -1993,7 +1993,7 @@ void Service::StopAllVmsImpl(VmStopReason reason) {
     VmBaseImpl::Info info = vm_base_impl->GetInfo();
 
     // Notify that we are about to stop a VM.
-    NotifyVmStopping(id, info.cid);
+    NotifyVmStopping(id, info);
 
     // The VM will be destructred in the new thread, stopping it normally (and
     // then forcibly) it if it hasn't stopped yet.
@@ -2015,7 +2015,7 @@ void Service::StopAllVmsImpl(VmStopReason reason) {
     VmBaseImpl::Info info = vm_base_impl->GetInfo();
 
     // Notify that we have stopped a VM.
-    NotifyVmStopped(id, info.cid, reason);
+    NotifyVmStopped(id, info, reason);
   }
 
   vms_.clear();
@@ -3886,18 +3886,20 @@ void Service::NotifyCiceroneOfVmStarted(const VmId& vm_id,
   request.set_pid(pid);
   request.set_vm_type(vm_type);
 
-  bus_->GetDBusTaskRunner()->PostTask(
-      FROM_HERE, base::BindOnce(
-                     [](org::chromium::VmCiceroneProxy* proxy,
-                        vm_tools::cicerone::NotifyVmStartedRequest request) {
-                       brillo::ErrorPtr error;
-                       EmptyMessage unused;
-                       if (!proxy->NotifyVmStarted(request, &unused, &error)) {
-                         LOG(ERROR)
-                             << "Failed notifying cicerone of VM startup";
-                       }
-                     },
-                     cicerone_service_proxy_.get(), std::move(request)));
+  // Wait for NotifyVmStarted so D-Bus activation completes and vm_cicerone
+  // opens its listeners and records the VM before the guest starts connecting.
+  PostTaskAndWait(bus_->GetDBusTaskRunner(),
+                  base::BindOnce(
+                      [](org::chromium::VmCiceroneProxy* proxy,
+                         vm_tools::cicerone::NotifyVmStartedRequest request) {
+                        brillo::ErrorPtr error;
+                        EmptyMessage unused;
+                        if (!proxy->NotifyVmStarted(request, &unused, &error)) {
+                          LOG(ERROR)
+                              << "Failed notifying cicerone of VM startup";
+                        }
+                      },
+                      cicerone_service_proxy_.get(), std::move(request)));
 }
 
 void Service::HandleControlSocketReady(const VmId& vm_id) {
@@ -3996,15 +3998,17 @@ void Service::SendVmGuestUserlandReadySignal(
   concierge_adaptor_->SendVmGuestUserlandReadySignalSignal(proto);
 }
 
-void Service::NotifyVmStopping(const VmId& vm_id, int64_t cid) {
+void Service::NotifyVmStopping(const VmId& vm_id,
+                               const VmBaseImpl::Info& vm_info) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
 
   if (vm_memory_management_service_) {
-    vm_memory_management_service_->NotifyVmStopping(cid);
+    vm_memory_management_service_->NotifyVmStopping(vm_info.cid);
   }
 
-  // Notify cicerone.
-  {
+  // Skip notifying cicerone for ARCVM so stopping ARCVM does not D-Bus activate
+  // vm_cicerone; ARCVM is not tracked by vm_cicerone.
+  if (vm_info.type != apps::VmType::ARCVM) {
     vm_tools::cicerone::NotifyVmStoppingRequest request;
     request.set_owner_id(vm_id.owner_id());
     request.set_vm_name(vm_id.name());
@@ -4027,12 +4031,12 @@ void Service::NotifyVmStopping(const VmId& vm_id, int64_t cid) {
   vm_tools::concierge::VmStoppingSignal proto;
   proto.set_owner_id(vm_id.owner_id());
   proto.set_name(vm_id.name());
-  proto.set_cid(cid);
+  proto.set_cid(vm_info.cid);
   concierge_adaptor_->SendVmStoppingSignalSignal(proto);
 }
 
 void Service::NotifyVmStopped(const VmId& vm_id,
-                              int64_t cid,
+                              const VmBaseImpl::Info& vm_info,
                               VmStopReason reason) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
 
@@ -4041,11 +4045,12 @@ void Service::NotifyVmStopped(const VmId& vm_id,
   // vm_memory_management_service should still be informed that the VM has
   // stopped. Multiple NotifyVmStopping calls for the same VM are supported.
   if (vm_memory_management_service_) {
-    vm_memory_management_service_->NotifyVmStopping(cid);
+    vm_memory_management_service_->NotifyVmStopping(vm_info.cid);
   }
 
-  // Notify cicerone.
-  {
+  // Skip notifying cicerone for ARCVM so stopping ARCVM does not D-Bus activate
+  // vm_cicerone; ARCVM is not tracked by vm_cicerone.
+  if (vm_info.type != apps::VmType::ARCVM) {
     vm_tools::cicerone::NotifyVmStoppedRequest request;
     request.set_owner_id(vm_id.owner_id());
     request.set_vm_name(vm_id.name());
@@ -4068,7 +4073,7 @@ void Service::NotifyVmStopped(const VmId& vm_id,
   vm_tools::concierge::VmStoppedSignal proto;
   proto.set_owner_id(vm_id.owner_id());
   proto.set_name(vm_id.name());
-  proto.set_cid(cid);
+  proto.set_cid(vm_info.cid);
   proto.set_reason(reason);
   concierge_adaptor_->SendVmStoppedSignalSignal(proto);
 }

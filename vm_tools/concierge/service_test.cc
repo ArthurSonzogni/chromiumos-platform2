@@ -9,6 +9,7 @@
 
 #include <vector>
 
+#include <base/functional/callback_helpers.h>
 #include <base/memory/scoped_refptr.h>
 #include <base/run_loop.h>
 #include <base/task/sequenced_task_runner.h>
@@ -16,6 +17,7 @@
 #include <base/test/bind.h>
 #include <base/test/task_environment.h>
 #include <base/types/expected.h>
+#include <dbus/message.h>
 #include <dbus/mock_bus.h>
 #include <dbus/mock_exported_object.h>
 #include <dbus/mock_object_proxy.h>
@@ -24,9 +26,11 @@
 #include <gtest/gtest.h>
 #include <vm_concierge/concierge_service.pb.h>
 
+#include "dbus/vm_cicerone/dbus-constants.h"
 #include "dbus/vm_concierge/dbus-constants.h"
 #include "featured/feature_library.h"
 #include "vm_tools/concierge/mm/fake_mm_service.h"
+#include "vm_tools/concierge/thread_utils.h"
 
 using ::testing::_;
 using ::testing::Eq;
@@ -211,6 +215,57 @@ TEST_F(ServiceTest, CreateDiskImageRejectsCustomTune2fsOpts) {
         EXPECT_EQ(response.failure_reason(),
                   "Custom mkfs_opts and tune2fs_opts are not supported");
 
+        loop.Quit();
+      }));
+  loop.Run();
+}
+
+// Verifies vm_cicerone D-Bus notifications: NotifyCiceroneOfVmStarted waits for
+// completion, and stop notifications skip ARCVM while still notifying Termina.
+TEST_F(ServiceTest, CiceroneNotifications) {
+  std::vector<std::string> cicerone_calls;
+  EXPECT_CALL(*mock_proxy_, CallMethodAndBlock(_, _))
+      .WillRepeatedly(Invoke([&](dbus::MethodCall* call, int) {
+        if (call->GetInterface() == cicerone::kVmCiceroneInterface) {
+          cicerone_calls.push_back(call->GetMember());
+        }
+        return base::unexpected(dbus::Error("test.error", "test error"));
+      }));
+  EXPECT_CALL(*mock_bus_, RequestOwnership(Eq(kVmConciergeInterface), _, _))
+      .WillOnce([](const std::string& name, auto, auto cb) {
+        std::move(cb).Run(name, /*success=*/true);
+      });
+
+  base::RunLoop loop;
+  Service::CreateAndHost(
+      mock_bus_.get(), -1, base::BindOnce(&FakeMmServiceFactory),
+      base::BindLambdaForTesting([&](std::unique_ptr<Service> service) {
+        ASSERT_TRUE(service);
+        const VmId vm_id("owner", "test_vm");
+
+        // NotifyCiceroneOfVmStarted must complete before returning.
+        service->NotifyCiceroneOfVmStarted(vm_id, /*cid=*/33, /*pid=*/1234,
+                                           /*vm_token=*/"",
+                                           apps::VmType::TERMINA);
+        EXPECT_THAT(cicerone_calls,
+                    testing::ElementsAre(cicerone::kNotifyVmStartedMethod));
+        cicerone_calls.clear();
+
+        // Stopping ARCVM must not call vm_cicerone.
+        VmBaseImpl::Info info{.cid = 32, .type = apps::VmType::ARCVM};
+        service->NotifyVmStopping(vm_id, info);
+        service->NotifyVmStopped(vm_id, info, VM_EXITED);
+        PostTaskAndWait(task_runner_, base::DoNothing());
+        EXPECT_TRUE(cicerone_calls.empty());
+
+        // Stopping Termina must still send both notifications.
+        info.type = apps::VmType::TERMINA;
+        service->NotifyVmStopping(vm_id, info);
+        service->NotifyVmStopped(vm_id, info, VM_EXITED);
+        PostTaskAndWait(task_runner_, base::DoNothing());
+        EXPECT_THAT(cicerone_calls,
+                    testing::ElementsAre(cicerone::kNotifyVmStoppingMethod,
+                                         cicerone::kNotifyVmStoppedMethod));
         loop.Quit();
       }));
   loop.Run();

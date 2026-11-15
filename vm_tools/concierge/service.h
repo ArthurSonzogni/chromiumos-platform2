@@ -472,8 +472,10 @@ class Service final : public org::chromium::VmConciergeInterface,
                               uint64_t cid);
   void SendVmGuestUserlandReadySignal(
       const VmId& vm_id, const vm_tools::concierge::GuestUserlandReady ready);
-  void NotifyVmStopping(const VmId& vm_id, int64_t cid);
-  void NotifyVmStopped(const VmId& vm_id, int64_t cid, VmStopReason reason);
+  void NotifyVmStopping(const VmId& vm_id, const VmBaseImpl::Info& vm_info);
+  void NotifyVmStopped(const VmId& vm_id,
+                       const VmBaseImpl::Info& vm_info,
+                       VmStopReason reason);
 
   std::string GetContainerToken(const VmId& vm_id,
                                 const std::string& container_name);
@@ -708,6 +710,7 @@ class Service final : public org::chromium::VmConciergeInterface,
 
   FRIEND_TEST(ServiceTest, CreateDiskImageRejectsCustomMkfsOpts);
   FRIEND_TEST(ServiceTest, CreateDiskImageRejectsCustomTune2fsOpts);
+  FRIEND_TEST(ServiceTest, CiceroneNotifications);
 
   // This should be the last member of the class.
   base::WeakPtrFactory<Service> weak_ptr_factory_;
