@@ -80,8 +80,6 @@ DebugdDBusAdaptor::DebugdDBusAdaptor(scoped_refptr<dbus::Bus> bus,
   kernel_feature_tool_ = std::make_unique<KernelFeatureTool>();
   log_tool_ = std::make_unique<LogTool>(bus, perf_logging);
   memory_tool_ = std::make_unique<MemtesterTool>();
-  netif_tool_ = std::make_unique<NetifTool>();
-  network_status_tool_ = std::make_unique<NetworkStatusTool>();
   oom_adj_tool_ = std::make_unique<OomAdjTool>();
   packet_capture_tool_ = std::make_unique<PacketCaptureTool>();
   perf_tool_ = std::make_unique<PerfTool>();
@@ -197,10 +195,6 @@ std::vector<std::string> DebugdDBusAdaptor::GetRoutes(
   return route_tool_->GetRoutes(options);
 }
 
-std::string DebugdDBusAdaptor::GetNetworkStatus() {
-  return network_status_tool_->GetNetworkStatus();
-}
-
 bool DebugdDBusAdaptor::GetPerfOutput(brillo::ErrorPtr* error,
                                       uint32_t duration_sec,
                                       const std::vector<std::string>& perf_args,
@@ -299,10 +293,6 @@ void DebugdDBusAdaptor::DeleteArcBugReportBackup(const std::string& username) {
 
 std::string DebugdDBusAdaptor::GetExample() {
   return example_tool_->GetExample();
-}
-
-std::string DebugdDBusAdaptor::GetInterfaces() {
-  return netif_tool_->GetInterfaces();
 }
 
 std::string DebugdDBusAdaptor::TestICMP(const std::string& host) {

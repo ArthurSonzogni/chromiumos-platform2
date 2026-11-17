@@ -29,8 +29,6 @@ group("all") {
     ":install_tmpfilesd_dev",
     ":libdebugd",
     ":modetest_helper",
-    ":netif",
-    ":network_status",
     ":power_manager-proto",
     ":top_io_threads",
     ":typec_connector_class_helper",
@@ -137,8 +135,6 @@ static_library("libdebugd") {
     "src/log_tool.cc",
     "src/memory_tool.cc",
     "src/metrics.cc",
-    "src/netif_tool.cc",
-    "src/network_status_tool.cc",
     "src/oom_adj_tool.cc",
     "src/packet_capture_tool.cc",
     "src/path_utils.cc",
@@ -180,10 +176,7 @@ static_library("libdebugd") {
 }
 
 static_library("debugd_dbus_utils") {
-  sources = [
-    "src/helpers/shill_proxy.cc",
-    "src/helpers/system_service_proxy.cc",
-  ]
+  sources = [ "src/helpers/system_service_proxy.cc" ]
   configs += [ ":target_defaults" ]
 }
 
@@ -345,20 +338,6 @@ executable("modetest_helper") {
   install_path = debugd_helpers_install_path
   configs += [ ":target_defaults" ]
   pkg_deps = [ "re2" ]
-}
-
-executable("netif") {
-  sources = [ "src/helpers/netif.cc" ]
-  install_path = debugd_helpers_install_path
-  configs += [ ":target_defaults" ]
-  deps = [ ":debugd_dbus_utils" ]
-}
-
-executable("network_status") {
-  sources = [ "src/helpers/network_status.cc" ]
-  install_path = debugd_helpers_install_path
-  configs += [ ":target_defaults" ]
-  deps = [ ":debugd_dbus_utils" ]
 }
 
 executable("scheduler_configuration_helper") {

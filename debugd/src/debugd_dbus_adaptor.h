@@ -41,8 +41,6 @@
 #include "debugd/src/kernel_feature_tool.h"
 #include "debugd/src/log_tool.h"
 #include "debugd/src/memory_tool.h"
-#include "debugd/src/netif_tool.h"
-#include "debugd/src/network_status_tool.h"
 #include "debugd/src/oom_adj_tool.h"
 #include "debugd/src/packet_capture_tool.h"
 #include "debugd/src/perf_tool.h"
@@ -105,7 +103,6 @@ class DebugdDBusAdaptor : public org::chromium::debugdAdaptor,
       const brillo::VariantDictionary& options) override;
   std::vector<std::string> GetRoutes(
       const brillo::VariantDictionary& options) override;
-  std::string GetNetworkStatus() override;
   bool GetPerfOutput(brillo::ErrorPtr* error,
                      uint32_t duration_sec,
                      const std::vector<std::string>& perf_args,
@@ -142,7 +139,6 @@ class DebugdDBusAdaptor : public org::chromium::debugdAdaptor,
   void BackupArcBugReport(const std::string& username) override;
   void DeleteArcBugReportBackup(const std::string& username) override;
   std::string GetExample() override;
-  std::string GetInterfaces() override;
   std::string TestICMP(const std::string& host) override;
   std::string TestICMPWithOptions(
       const std::string& host,
@@ -291,8 +287,6 @@ class DebugdDBusAdaptor : public org::chromium::debugdAdaptor,
   std::unique_ptr<IpAddrsTool> ipaddrs_tool_;
   std::unique_ptr<LogTool> log_tool_;
   std::unique_ptr<MemtesterTool> memory_tool_;
-  std::unique_ptr<NetifTool> netif_tool_;
-  std::unique_ptr<NetworkStatusTool> network_status_tool_;
   std::unique_ptr<OomAdjTool> oom_adj_tool_;
   std::unique_ptr<PacketCaptureTool> packet_capture_tool_;
   std::unique_ptr<PerfTool> perf_tool_;
