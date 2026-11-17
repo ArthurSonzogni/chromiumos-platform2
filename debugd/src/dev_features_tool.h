@@ -29,7 +29,6 @@ class DevFeaturesTool {
   bool SetUserPassword(const std::string& username,
                        const std::string& password,
                        brillo::ErrorPtr* error) const;
-  bool EnableChromeRemoteDebugging(brillo::ErrorPtr* error) const;
   bool EnableChromeDevFeatures(const std::string& root_password,
                                brillo::ErrorPtr* error) const;
 

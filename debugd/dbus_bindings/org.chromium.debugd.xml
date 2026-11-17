@@ -648,47 +648,6 @@
       </tp:docstring>
       <annotation name="org.chromium.DBus.Method.Kind" value="normal"/>
     </method>
-    <method name="EnableBootFromUsb">
-      <tp:docstring>
-        Enables OS booting from a USB image. Restricted to pre-owner dev mode.
-      </tp:docstring>
-      <annotation name="org.chromium.DBus.Method.Kind" value="normal"/>
-    </method>
-    <method name="ConfigureSshServer">
-      <tp:docstring>
-        Sets up sshd to provide an SSH server immediately and on future reboots.
-        Also installs the test SSH keys to allow access by cros tools. Requires
-        that rootfs verification has been removed. Restricted to pre-owner dev
-        mode.
-      </tp:docstring>
-      <annotation name="org.chromium.DBus.Method.Kind" value="normal"/>
-    </method>
-    <method name="SetUserPassword">
-      <tp:docstring>
-        Sets both the system and dev mode password for the indicated account.
-        Restricted to pre-owner dev mode.
-      </tp:docstring>
-      <arg name="username" type="s" direction="in">
-        <tp:docstring>
-          Username to set the new password for.
-        </tp:docstring>
-      </arg>
-      <arg name="password" type="s" direction="in">
-        <tp:docstring>
-          Password to assign.
-        </tp:docstring>
-      </arg>
-      <annotation name="org.chromium.DBus.Method.Kind" value="normal"/>
-    </method>
-    <method name="EnableChromeRemoteDebugging">
-      <tp:docstring>
-        Sets up Chrome for remote debugging. It will take effect after a reboot
-        and using port 9222.
-        Requires that rootfs verification has been removed. Restricted to
-        pre-owner dev mode.
-      </tp:docstring>
-      <annotation name="org.chromium.DBus.Method.Kind" value="normal"/>
-    </method>
     <method name="EnableChromeDevFeatures">
       <tp:docstring>
         Convenience function to enable a predefined set of tools from the Chrome

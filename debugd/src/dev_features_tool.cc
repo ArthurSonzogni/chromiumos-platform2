@@ -129,21 +129,6 @@ bool DevFeaturesTool::ConfigureSshServer(brillo::ErrorPtr* error) const {
                    error);
 }
 
-bool DevFeaturesTool::EnableChromeRemoteDebugging(
-    brillo::ErrorPtr* error) const {
-  int exit_status;
-  if (!RemoveRootfsVerificationQuery(&exit_status, error) || exit_status != 0) {
-    DEBUGD_ADD_ERROR(error, kDevFeaturesErrorString, kRootfsLockedErrorString);
-    return false;
-  }
-
-  return RunHelper("dev_features_chrome_remote_debugging", ArgList{},
-                   true,     // requires root to write to rootfs directories.
-                   nullptr,  // no stdin.
-                   nullptr,  // exit status doesn't matter.
-                   error);
-}
-
 bool DevFeaturesTool::SetUserPassword(const std::string& username,
                                       const std::string& password,
                                       brillo::ErrorPtr* error) const {

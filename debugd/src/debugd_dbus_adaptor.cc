@@ -361,28 +361,6 @@ bool DebugdDBusAdaptor::RemoveRootfsVerification(brillo::ErrorPtr* error) {
   return tool && tool->RemoveRootfsVerification(error);
 }
 
-bool DebugdDBusAdaptor::EnableBootFromUsb(brillo::ErrorPtr* error) {
-  auto tool = dev_features_tool_wrapper_->GetTool(error);
-  return tool && tool->EnableBootFromUsb(error);
-}
-
-bool DebugdDBusAdaptor::EnableChromeRemoteDebugging(brillo::ErrorPtr* error) {
-  auto tool = dev_features_tool_wrapper_->GetTool(error);
-  return tool && tool->EnableChromeRemoteDebugging(error);
-}
-
-bool DebugdDBusAdaptor::ConfigureSshServer(brillo::ErrorPtr* error) {
-  auto tool = dev_features_tool_wrapper_->GetTool(error);
-  return tool && tool->ConfigureSshServer(error);
-}
-
-bool DebugdDBusAdaptor::SetUserPassword(brillo::ErrorPtr* error,
-                                        const std::string& username,
-                                        const std::string& password) {
-  auto tool = dev_features_tool_wrapper_->GetTool(error);
-  return tool && tool->SetUserPassword(username, password, error);
-}
-
 bool DebugdDBusAdaptor::EnableChromeDevFeatures(
     brillo::ErrorPtr* error, const std::string& root_password) {
   auto tool = dev_features_tool_wrapper_->GetTool(error);
