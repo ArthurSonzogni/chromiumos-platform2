@@ -52,18 +52,7 @@ class PerfTool {
                      int32_t* status,
                      brillo::ErrorPtr* error);
 
-  // Runs the perf tool with the request command for |duration_secs| seconds
-  // and returns either a perf_data or perf_stat protobuf in serialized form
-  // over the passed stdout_fd file descriptor, or nothing if there was an
-  // error. |session_id| is returned to the client to optionally stop the perf
-  // tool before it runs for the full duration.
-  bool GetPerfOutputFd(uint32_t duration_secs,
-                       const std::vector<std::string>& perf_args,
-                       const base::ScopedFD& stdout_fd,
-                       uint64_t* session_id,
-                       brillo::ErrorPtr* error);
-
-  // Stops the perf tool that was previously launched using GetPerfOutputFd()
+  // Stops the perf tool that was previously launched using GetPerfOutputV2()
   // and gathers perf output right away.
   bool StopPerf(uint64_t session_id, brillo::ErrorPtr* error);
 

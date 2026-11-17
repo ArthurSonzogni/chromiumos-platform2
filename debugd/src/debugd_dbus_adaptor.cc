@@ -80,7 +80,6 @@ DebugdDBusAdaptor::DebugdDBusAdaptor(scoped_refptr<dbus::Bus> bus,
   kernel_feature_tool_ = std::make_unique<KernelFeatureTool>();
   log_tool_ = std::make_unique<LogTool>(bus, perf_logging);
   memory_tool_ = std::make_unique<MemtesterTool>();
-  oom_adj_tool_ = std::make_unique<OomAdjTool>();
   packet_capture_tool_ = std::make_unique<PacketCaptureTool>();
   perf_tool_ = std::make_unique<PerfTool>();
   ping_tool_ = std::make_unique<PingTool>();
@@ -88,7 +87,6 @@ DebugdDBusAdaptor::DebugdDBusAdaptor(scoped_refptr<dbus::Bus> bus,
   route_tool_ = std::make_unique<RouteTool>();
   shill_scripts_tool_ = std::make_unique<ShillScriptsTool>();
   storage_tool_ = std::make_unique<StorageTool>();
-  sysrq_tool_ = std::make_unique<SysrqTool>();
   systrace_tool_ = std::make_unique<SystraceTool>();
   tracepath_tool_ = std::make_unique<TracePathTool>();
   u2f_tool_ = std::make_unique<U2fTool>();
@@ -123,11 +121,6 @@ void DebugdDBusAdaptor::RegisterAsync(
   DCHECK(my_interface);
   RegisterWithDBusObject(&dbus_object_);
   dbus_object_.RegisterAsync(std::move(cb));
-}
-
-std::string DebugdDBusAdaptor::SetOomScoreAdj(
-    const std::map<pid_t, int32_t>& scores) {
-  return oom_adj_tool_->Set(scores);
 }
 
 bool DebugdDBusAdaptor::CroshShellStart(
@@ -193,26 +186,6 @@ std::vector<std::string> DebugdDBusAdaptor::GetIpAddresses(
 std::vector<std::string> DebugdDBusAdaptor::GetRoutes(
     const brillo::VariantDictionary& options) {
   return route_tool_->GetRoutes(options);
-}
-
-bool DebugdDBusAdaptor::GetPerfOutput(brillo::ErrorPtr* error,
-                                      uint32_t duration_sec,
-                                      const std::vector<std::string>& perf_args,
-                                      int32_t* status,
-                                      std::vector<uint8_t>* perf_data,
-                                      std::vector<uint8_t>* perf_stat) {
-  return perf_tool_->GetPerfOutput(duration_sec, perf_args, perf_data,
-                                   perf_stat, status, error);
-}
-
-bool DebugdDBusAdaptor::GetPerfOutputFd(
-    brillo::ErrorPtr* error,
-    uint32_t duration_sec,
-    const std::vector<std::string>& perf_args,
-    const base::ScopedFD& stdout_fd,
-    uint64_t* session_id) {
-  return perf_tool_->GetPerfOutputFd(duration_sec, perf_args, stdout_fd,
-                                     session_id, error);
 }
 
 bool DebugdDBusAdaptor::StopPerf(brillo::ErrorPtr* error, uint64_t session_id) {
@@ -387,10 +360,6 @@ bool DebugdDBusAdaptor::PacketCaptureStop(brillo::ErrorPtr* error,
                                           const std::string& handle) {
   bool packet_capture_stopped = packet_capture_tool_->Stop(handle, error);
   return packet_capture_stopped;
-}
-
-bool DebugdDBusAdaptor::LogKernelTaskStates(brillo::ErrorPtr* error) {
-  return sysrq_tool_->LogKernelTaskStates(error);
 }
 
 void DebugdDBusAdaptor::UploadCrashes() {
@@ -589,14 +558,6 @@ bool DebugdDBusAdaptor::UpdateAndVerifyFWOnUsbStart(
 bool DebugdDBusAdaptor::UpdateAndVerifyFWOnUsbStop(brillo::ErrorPtr* error,
                                                    const std::string& handle) {
   return verify_ro_tool_->Stop(handle, error);
-}
-
-bool DebugdDBusAdaptor::SetSchedulerConfiguration(brillo::ErrorPtr* error,
-                                                  const std::string& policy,
-                                                  bool* result) {
-  uint32_t num_cores_disabled;
-  return SetSchedulerConfigurationV2(error, policy, false /* lock_policy */,
-                                     result, &num_cores_disabled);
 }
 
 bool DebugdDBusAdaptor::SetSchedulerConfigurationV2(

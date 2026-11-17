@@ -41,7 +41,6 @@
 #include "debugd/src/kernel_feature_tool.h"
 #include "debugd/src/log_tool.h"
 #include "debugd/src/memory_tool.h"
-#include "debugd/src/oom_adj_tool.h"
 #include "debugd/src/packet_capture_tool.h"
 #include "debugd/src/perf_tool.h"
 #include "debugd/src/ping_tool.h"
@@ -52,7 +51,6 @@
 #include "debugd/src/session_manager_proxy.h"
 #include "debugd/src/shill_scripts_tool.h"
 #include "debugd/src/storage_tool.h"
-#include "debugd/src/sysrq_tool.h"
 #include "debugd/src/systrace_tool.h"
 #include "debugd/src/tracepath_tool.h"
 #include "debugd/src/u2f_tool.h"
@@ -103,17 +101,6 @@ class DebugdDBusAdaptor : public org::chromium::debugdAdaptor,
       const brillo::VariantDictionary& options) override;
   std::vector<std::string> GetRoutes(
       const brillo::VariantDictionary& options) override;
-  bool GetPerfOutput(brillo::ErrorPtr* error,
-                     uint32_t duration_sec,
-                     const std::vector<std::string>& perf_args,
-                     int32_t* status,
-                     std::vector<uint8_t>* perf_data,
-                     std::vector<uint8_t>* perf_stat) override;
-  bool GetPerfOutputFd(brillo::ErrorPtr* error,
-                       uint32_t duration_sec,
-                       const std::vector<std::string>& perf_args,
-                       const base::ScopedFD& stdout_fd,
-                       uint64_t* session_id) override;
   bool StopPerf(brillo::ErrorPtr* error, uint64_t session_id) override;
   bool GetPerfOutputV2(brillo::ErrorPtr* error,
                        const std::vector<std::string>& quipper_args,
@@ -164,7 +151,6 @@ class DebugdDBusAdaptor : public org::chromium::debugdAdaptor,
                           std::string* handle) override;
   bool PacketCaptureStop(brillo::ErrorPtr* error,
                          const std::string& handle) override;
-  bool LogKernelTaskStates(brillo::ErrorPtr* error) override;
   void UploadCrashes() override;
   bool UploadSingleCrash(
       brillo::ErrorPtr* error,
@@ -182,7 +168,6 @@ class DebugdDBusAdaptor : public org::chromium::debugdAdaptor,
   bool QueryDevFeatures(brillo::ErrorPtr* error, int32_t* features) override;
   bool EnableDevCoredumpUpload(brillo::ErrorPtr* error) override;
   bool DisableDevCoredumpUpload(brillo::ErrorPtr* error) override;
-  std::string SetOomScoreAdj(const std::map<pid_t, int32_t>& scores) override;
   std::string SetU2fFlags(const std::string& flags) override;
   std::string GetU2fFlags() override;
   void ContainerStarted() override;
@@ -211,9 +196,6 @@ class DebugdDBusAdaptor : public org::chromium::debugdAdaptor,
                                    std::string* handle) override;
   bool UpdateAndVerifyFWOnUsbStop(brillo::ErrorPtr* error,
                                   const std::string& handle) override;
-  bool SetSchedulerConfiguration(brillo::ErrorPtr* error,
-                                 const std::string& policy,
-                                 bool* out) override;
   bool SetSchedulerConfigurationV2(brillo::ErrorPtr* error,
                                    const std::string& policy,
                                    bool lock_policy,
@@ -287,7 +269,6 @@ class DebugdDBusAdaptor : public org::chromium::debugdAdaptor,
   std::unique_ptr<IpAddrsTool> ipaddrs_tool_;
   std::unique_ptr<LogTool> log_tool_;
   std::unique_ptr<MemtesterTool> memory_tool_;
-  std::unique_ptr<OomAdjTool> oom_adj_tool_;
   std::unique_ptr<PacketCaptureTool> packet_capture_tool_;
   std::unique_ptr<PerfTool> perf_tool_;
   std::unique_ptr<PingTool> ping_tool_;
@@ -295,7 +276,6 @@ class DebugdDBusAdaptor : public org::chromium::debugdAdaptor,
   std::unique_ptr<SchedulerConfigurationTool> scheduler_configuration_tool_;
   std::unique_ptr<ShillScriptsTool> shill_scripts_tool_;
   std::unique_ptr<StorageTool> storage_tool_;
-  std::unique_ptr<SysrqTool> sysrq_tool_;
   std::unique_ptr<SystraceTool> systrace_tool_;
   std::unique_ptr<TracePathTool> tracepath_tool_;
   std::unique_ptr<U2fTool> u2f_tool_;

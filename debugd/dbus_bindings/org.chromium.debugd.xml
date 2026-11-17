@@ -193,84 +193,15 @@
       </arg>
       <annotation name="org.chromium.DBus.Method.Kind" value="simple"/>
     </method>
-    <method name="GetPerfOutput">
-      <tp:docstring>
-        Runs system-wide perf profiling. The profile parameters are selected by
-        perf_args.
-      </tp:docstring>
-      <arg name="duration_sec" type="u" direction="in">
-        <tp:docstring>
-          Duration to run perf in seconds.
-        </tp:docstring>
-      </arg>
-      <arg name="perf_args" type="as" direction="in">
-        <tp:docstring>
-          The perf parameters to pass to quipper, which will forward them to
-          perf after checking they are safe.
-        </tp:docstring>
-      </arg>
-      <arg name="status" type="i" direction="out">
-        <tp:docstring>
-          Status code from running perf and serializing the output.
-        </tp:docstring>
-      </arg>
-      <arg name="perf_data" type="ay" direction="out">
-        <tp:docstring>
-          Perf report output data as a protobuf.
-        </tp:docstring>
-      </arg>
-      <arg name="perf_stat" type="ay" direction="out">
-        <tp:docstring>
-          Perf stat output data as a protobuf.
-        </tp:docstring>
-      </arg>
-      <annotation name="org.chromium.DBus.Method.Kind" value="normal"/>
-    </method>
-    <method name="GetPerfOutputFd">
-      <tp:docstring>
-        Runs system-wide perf profiling. The profile parameters are selected by
-        perf_args.
-        This method runs quipper asynchronously so that debugd isn't blocked for
-        duration_sec. The DBus client reads the perf output using the file
-        descriptor. Only one profiler session is allowed to run using this
-        method. Calling this method while the profiler is running yields a DBus
-        error. The profiler session can optionally be stopped using method
-        StopPerf before duration_sec elapses.
-      </tp:docstring>
-      <arg name="duration_sec" type="u" direction="in">
-        <tp:docstring>
-          Duration to run perf in seconds.
-        </tp:docstring>
-      </arg>
-      <arg name="perf_args" type="as" direction="in">
-        <tp:docstring>
-          The perf parameters to pass to quipper, which will forward them to
-          perf after checking they are safe.
-        </tp:docstring>
-      </arg>
-      <arg name="stdout" type="h" direction="in">
-        <tp:docstring>
-          quipper's stdout will be connected to this file descriptor.
-        </tp:docstring>
-      </arg>
-      <arg name="session_id" type="t" direction="out">
-        <tp:docstring>
-          The identifier of the profiler session. Will be non-zero if the
-          profiler is started successfully. It can be used in method
-          StopPerf to stop the profiler and gather output right away.
-        </tp:docstring>
-      </arg>
-      <annotation name="org.chromium.DBus.Method.Kind" value="normal"/>
-    </method>
     <method name="StopPerf">
       <tp:docstring>
         Stop the existing profiler session and gather perf output right away. If
-        the collection started by GetPerfOutputFd has finished, calling this
+        the collection started by GetPerfOutputV2 has finished, calling this
         method will silently succeed.
       </tp:docstring>
       <arg name="session_id" type="t" direction="in">
         <tp:docstring>
-          The profiler session ID returned from the GetPerfOutputFd method. It
+          The profiler session ID returned from the GetPerfOutputV2 method. It
           is used to stop the existing profiler session.
         </tp:docstring>
       </arg>
@@ -725,13 +656,6 @@
       </arg>
       <annotation name="org.chromium.DBus.Method.Kind" value="normal"/>
     </method>
-    <method name="LogKernelTaskStates">
-      <tp:docstring>
-        Triggers show-task-states(T) SysRq.
-        See https://www.kernel.org/doc/Documentation/sysrq.txt.
-      </tp:docstring>
-      <annotation name="org.chromium.DBus.Method.Kind" value="normal"/>
-    </method>
     <method name="UploadCrashes">
       <tp:docstring>
         Triggers uploading of system crashes (the crash_sender program).
@@ -914,27 +838,6 @@
       </tp:docstring>
       <annotation name="org.chromium.DBus.Method.Kind" value="normal"/>
     </method>
-    <method name="SetOomScoreAdj">
-      <tp:docstring>
-        Set OOM score by writing scores to procfs /proc/pid/oom_score_adj.
-        It is an operation which needs root privilege so needs to be handled
-        carefully:
-        1. Only user chronos can request the operation.
-        2. It can only modify processes owned by chronos or run in Android
-        container.
-      </tp:docstring>
-      <arg name="scores" type="a{ii}" direction="in">
-        <tp:docstring>
-          Arrays of (pid, score) pairs.
-        </tp:docstring>
-      </arg>
-      <arg name="out" type="s" direction="out">
-        <tp:docstring>
-          Output from the helper of the operation. Empty on success.
-        </tp:docstring>
-      </arg>
-      <annotation name="org.chromium.DBus.Method.Kind" value="simple"/>
-    </method>
     <method name="SetU2fFlags">
       <tp:docstring>
         Modify u2fd daemon debugging/override flags.
@@ -1071,20 +974,6 @@
       </tp:docstring>
       <arg name="handle" type="s" direction="in">
         Handle to the VerifyRo process to stop.
-      </arg>
-      <annotation name="org.chromium.DBus.Method.Kind" value="normal"/>
-    </method>
-    <method name="SetSchedulerConfiguration">
-      <tp:docstring>
-        Set the scheduler configuration policy.
-      </tp:docstring>
-      <arg name="policy" type="s" direction="in">
-        Either "conservative" or "performance".
-      </arg>
-      <arg name="result" type="b" direction="out">
-        <tp:docstring>
-          Whether setting the policy was successful.
-        </tp:docstring>
       </arg>
       <annotation name="org.chromium.DBus.Method.Kind" value="normal"/>
     </method>
