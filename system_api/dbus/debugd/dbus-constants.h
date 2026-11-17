@@ -14,8 +14,6 @@ const char kDebugdServiceName[] = "org.chromium.debugd";
 const char kDumpDebugLogs[] = "DumpDebugLogs";
 const char kGetInterfaces[] = "GetInterfaces";
 const char kGetNetworkStatus[] = "GetNetworkStatus";
-const char kGetPerfOutput[] = "GetPerfOutput";
-const char kGetPerfOutputFd[] = "GetPerfOutputFd";
 const char kGetPerfOutputV2[] = "GetPerfOutputV2";
 const char kStopPerf[] = "StopPerf";
 const char kGetIpAddrs[] = "GetIpAddrs";
@@ -26,20 +24,14 @@ const char kSystraceStop[] = "SystraceStop";
 const char kSystraceStatus[] = "SystraceStatus";
 const char kGetLog[] = "GetLog";
 const char kGetAllLogs[] = "GetAllLogs";
-const char kGetFeedbackLogs[] = "GetFeedbackLogs";
 const char kGetFeedbackLogsV3[] = "GetFeedbackLogsV3";
 const char kGetFeedbackBinaryLogs[] = "GetFeedbackBinaryLogs";
 const char kKstaledSetRatio[] = "KstaledSetRatio";
 const char kTestICMP[] = "TestICMP";
 const char kTestICMPWithOptions[] = "TestICMPWithOptions";
-const char kLogKernelTaskStates[] = "LogKernelTaskStates";
 const char kUploadCrashes[] = "UploadCrashes";
 const char kUploadSingleCrash[] = "UploadSingleCrash";
 const char kRemoveRootfsVerification[] = "RemoveRootfsVerification";
-const char kEnableChromeRemoteDebugging[] = "EnableChromeRemoteDebugging";
-const char kEnableBootFromUsb[] = "EnableBootFromUsb";
-const char kConfigureSshServer[] = "ConfigureSshServer";
-const char kSetUserPassword[] = "SetUserPassword";
 const char kEnableChromeDevFeatures[] = "EnableChromeDevFeatures";
 const char kQueryDevFeatures[] = "QueryDevFeatures";
 const char kSetOomScoreAdj[] = "SetOomScoreAdj";
@@ -48,7 +40,6 @@ const char kStopVmPluginDispatcher[] = "StopVmPluginDispatcher";
 const char kSetRlzPingSent[] = "SetRlzPingSent";
 const char kSetU2fFlags[] = "SetU2fFlags";
 const char kGetU2fFlags[] = "GetU2fFlags";
-const char kSetSchedulerConfiguration[] = "SetSchedulerConfiguration";
 const char kSetSchedulerConfigurationV2[] = "SetSchedulerConfigurationV2";
 const char kSwapSetParameter[] = "SwapSetParameter";
 const char kSwapZramEnableWriteback[] = "SwapZramEnableWriteback";
@@ -58,8 +49,6 @@ const char kSwapZramWriteback[] = "InitiateSwapZramWriteback";
 const char kSwapSetSwappiness[] = "SwapSetSwappiness";
 const char kBackupArcBugReport[] = "BackupArcBugReport";
 const char kDeleteArcBugReportBackup[] = "DeleteArcBugReportBackup";
-const char kKernelFeatureList[] = "KernelFeatureList";
-const char kKernelFeatureEnable[] = "KernelFeatureEnable";
 // PacketCaptureStart method isn't defined as it's not needed by any component.
 const char kPacketCaptureStop[] = "PacketCaptureStop";
 const char kDRMTraceAnnotateLog[] = "DRMTraceAnnotateLog";
@@ -147,13 +136,6 @@ enum FeedbackBinaryLogType {
   BLUETOOTH_FIRMWARE_DUMP = 1,
 };
 
-// PrintscanDebugCategories flags. These values must align with those in
-// org.chromium.debug.xml.
-enum PrintscanDebugCategories {
-  PrintscanDebugCategory_PRINTING = 0x1,
-  PrintscanDebugCategory_SCANNING = 0x2,
-};
-
 // Firmware dump types for firmware dump operations. These values must align
 // with those in org.chromium.debug.xml.
 enum class FirmwareDumpType {
@@ -166,7 +148,7 @@ const char kIwlwifiDumpKey[] = "iwlwifi_dump";
 
 namespace scheduler_configuration {
 
-// Keys which should be given to SetSchedulerConfiguration.
+// Keys which should be given to SetSchedulerConfigurationV2.
 constexpr char kConservativeScheduler[] = "conservative";
 constexpr char kCoreIsolationScheduler[] = "core-scheduling";
 constexpr char kPerformanceScheduler[] = "performance";
