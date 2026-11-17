@@ -37,7 +37,6 @@ pkg_config("target_defaults") {
     "libnet-base",
     "libpatchpanel-client",
     "libpatchpanel-util",
-    "libsession_manager-client",
     "libshill-client",
     "libshill-dbus-client",
     "system_api",
@@ -66,7 +65,6 @@ static_library("libdnsproxy") {
     "proxy.cc",
     "resolv_conf.cc",
     "resolver.cc",
-    "session_monitor.cc",
   ]
   configs += [ ":target_defaults" ]
   deps = [ ":dnsproxy_ipc_protos" ]
