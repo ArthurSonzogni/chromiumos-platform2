@@ -25,7 +25,6 @@
 #include "debugd/src/battery_tool.h"
 #include "debugd/src/binary_log_tool.h"
 #include "debugd/src/bluetooth_tool.h"
-#include "debugd/src/container_tool.h"
 #include "debugd/src/crash_sender_tool.h"
 #include "debugd/src/crosh_shell_tool.h"
 #include "debugd/src/debug_logs_tool.h"
@@ -34,11 +33,9 @@
 #include "debugd/src/dmesg_tool.h"
 #include "debugd/src/drm_trace_tool.h"
 #include "debugd/src/ec_typec_tool.h"
-#include "debugd/src/example_tool.h"
 #include "debugd/src/firmware_dump_utils.h"
 #include "debugd/src/icmp_tool.h"
 #include "debugd/src/ipaddrs_tool.h"
-#include "debugd/src/kernel_feature_tool.h"
 #include "debugd/src/log_tool.h"
 #include "debugd/src/memory_tool.h"
 #include "debugd/src/packet_capture_tool.h"
@@ -111,11 +108,6 @@ class DebugdDBusAdaptor : public org::chromium::debugdAdaptor,
   void SetDebugMode(const std::string& subsystem) override;
   std::string GetLog(const std::string& name) override;
   std::map<std::string, std::string> GetAllLogs() override;
-  void GetFeedbackLogs(const base::ScopedFD& fd,
-                       const std::string& username,
-                       const std::vector<int32_t>& requested_logs) override;
-  // TODO(http://b/238782324): Remove GetFeedbackLogsV3 once all its clients
-  // have been updated to use GetFeedbackLogs.
   void GetFeedbackLogsV3(const base::ScopedFD& fd,
                          const std::string& username,
                          const std::vector<int32_t>& requested_logs) override;
@@ -125,14 +117,12 @@ class DebugdDBusAdaptor : public org::chromium::debugdAdaptor,
       const std::map<int32_t, base::ScopedFD>& outfds) override;
   void BackupArcBugReport(const std::string& username) override;
   void DeleteArcBugReportBackup(const std::string& username) override;
-  std::string GetExample() override;
   std::string TestICMP(const std::string& host) override;
   std::string TestICMPWithOptions(
       const std::string& host,
       const std::map<std::string, std::string>& options) override;
   std::string Smartctl(const std::string& option) override;
   std::string Mmc(const std::string& option) override;
-  std::string Ufs(const std::string& option) override;
   std::string Nvme(const std::string& option) override;
   std::string NvmeLog(const uint32_t page_id,
                       const uint32_t length,
@@ -170,8 +160,6 @@ class DebugdDBusAdaptor : public org::chromium::debugdAdaptor,
   bool DisableDevCoredumpUpload(brillo::ErrorPtr* error) override;
   std::string SetU2fFlags(const std::string& flags) override;
   std::string GetU2fFlags() override;
-  void ContainerStarted() override;
-  void ContainerStopped() override;
   void GenerateFirmwareDump(
       std::unique_ptr<brillo::dbus_utils::DBusMethodResponse<bool>> response,
       uint32_t type) override;
@@ -224,14 +212,6 @@ class DebugdDBusAdaptor : public org::chromium::debugdAdaptor,
                        uint32_t port_num,
                        bool* output) override;
 
-  bool KernelFeatureEnable(brillo::ErrorPtr* error,
-                           const std::string& name,
-                           bool* result,
-                           std::string* err_str) override;
-  bool KernelFeatureList(brillo::ErrorPtr* error,
-                         bool* result,
-                         std::string* csv) override;
-
   bool DRMTraceSetCategories(brillo::ErrorPtr* error,
                              uint32_t categories) override;
   bool DRMTraceSetSize(brillo::ErrorPtr* error, uint32_t size_enum) override;
@@ -254,7 +234,6 @@ class DebugdDBusAdaptor : public org::chromium::debugdAdaptor,
   std::unique_ptr<BatteryTool> battery_tool_;
   std::unique_ptr<BinaryLogTool> binary_log_tool_;
   std::unique_ptr<BluetoothTool> bluetooth_tool_;
-  std::unique_ptr<ContainerTool> container_tool_;
   std::unique_ptr<CrashSenderTool> crash_sender_tool_;
   std::unique_ptr<CroshShellTool> crosh_shell_tool_;
   std::unique_ptr<DebugLogsTool> debug_logs_tool_;
@@ -264,7 +243,6 @@ class DebugdDBusAdaptor : public org::chromium::debugdAdaptor,
   std::unique_ptr<RestrictedToolWrapper<DevFeaturesTool>>
       dev_features_tool_wrapper_;
   std::unique_ptr<EcTypeCTool> ec_typec_tool_;
-  std::unique_ptr<ExampleTool> example_tool_;
   std::unique_ptr<ICMPTool> icmp_tool_;
   std::unique_ptr<IpAddrsTool> ipaddrs_tool_;
   std::unique_ptr<LogTool> log_tool_;
@@ -282,7 +260,6 @@ class DebugdDBusAdaptor : public org::chromium::debugdAdaptor,
   std::unique_ptr<VerifyRoTool> verify_ro_tool_;
   std::unique_ptr<WifiPowerTool> wifi_power_tool_;
   std::unique_ptr<ProbeTool> probe_tool_;
-  std::unique_ptr<KernelFeatureTool> kernel_feature_tool_;
 
   scoped_refptr<dbus::Bus> bus_;
 };

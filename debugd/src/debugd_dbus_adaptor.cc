@@ -65,7 +65,6 @@ DebugdDBusAdaptor::DebugdDBusAdaptor(scoped_refptr<dbus::Bus> bus,
   bus_ = bus;
   battery_tool_ = std::make_unique<BatteryTool>();
   binary_log_tool_ = std::make_unique<BinaryLogTool>(bus);
-  container_tool_ = std::make_unique<ContainerTool>();
   crash_sender_tool_ = std::make_unique<CrashSenderTool>();
   crosh_shell_tool_ = std::make_unique<CroshShellTool>();
   debug_logs_tool_ = std::make_unique<DebugLogsTool>(bus);
@@ -74,10 +73,8 @@ DebugdDBusAdaptor::DebugdDBusAdaptor(scoped_refptr<dbus::Bus> bus,
       std::make_unique<RestrictedToolWrapper<DevFeaturesTool>>(bus);
   dmesg_tool_ = std::make_unique<DmesgTool>();
   ec_typec_tool_ = std::make_unique<EcTypeCTool>();
-  example_tool_ = std::make_unique<ExampleTool>();
   icmp_tool_ = std::make_unique<ICMPTool>();
   ipaddrs_tool_ = std::make_unique<IpAddrsTool>();
-  kernel_feature_tool_ = std::make_unique<KernelFeatureTool>();
   log_tool_ = std::make_unique<LogTool>(bus, perf_logging);
   memory_tool_ = std::make_unique<MemtesterTool>();
   packet_capture_tool_ = std::make_unique<PacketCaptureTool>();
@@ -219,13 +216,6 @@ std::map<std::string, std::string> DebugdDBusAdaptor::GetAllLogs() {
   return log_tool_->GetAllLogs();
 }
 
-void DebugdDBusAdaptor::GetFeedbackLogs(
-    const base::ScopedFD& fd,
-    const std::string& username,
-    const std::vector<int32_t>& requested_logs) {
-  log_tool_->GetFeedbackLogs(fd, username, perf_tool_.get(), requested_logs);
-}
-
 void DebugdDBusAdaptor::GetFeedbackLogsV3(
     const base::ScopedFD& fd,
     const std::string& username,
@@ -264,10 +254,6 @@ void DebugdDBusAdaptor::DeleteArcBugReportBackup(const std::string& username) {
   log_tool_->DeleteArcBugReportBackup(username);
 }
 
-std::string DebugdDBusAdaptor::GetExample() {
-  return example_tool_->GetExample();
-}
-
 std::string DebugdDBusAdaptor::TestICMP(const std::string& host) {
   return icmp_tool_->TestICMP(host);
 }
@@ -288,10 +274,6 @@ std::string DebugdDBusAdaptor::Smartctl(const std::string& option) {
 
 std::string DebugdDBusAdaptor::Mmc(const std::string& option) {
   return storage_tool_->Mmc(option);
-}
-
-std::string DebugdDBusAdaptor::Ufs(const std::string& option) {
-  return storage_tool_->Ufs(option);
 }
 
 std::string DebugdDBusAdaptor::Nvme(const std::string& option) {
@@ -460,14 +442,6 @@ std::string DebugdDBusAdaptor::GetU2fFlags() {
   return u2f_tool_->GetFlags();
 }
 
-void DebugdDBusAdaptor::ContainerStarted() {
-  container_tool_->ContainerStarted();
-}
-
-void DebugdDBusAdaptor::ContainerStopped() {
-  container_tool_->ContainerStopped();
-}
-
 void DebugdDBusAdaptor::GenerateFirmwareDump(
     std::unique_ptr<brillo::dbus_utils::DBusMethodResponse<bool>> response,
     uint32_t type) {
@@ -614,20 +588,6 @@ bool DebugdDBusAdaptor::EcTypeCHpdState(brillo::ErrorPtr* error,
                                         uint32_t port_num,
                                         bool* output) {
   return ec_typec_tool_->HpdState(error, port_num, output);
-}
-
-bool DebugdDBusAdaptor::KernelFeatureEnable(brillo::ErrorPtr* error,
-                                            const std::string& name,
-                                            bool* result,
-                                            std::string* err_str) {
-  return kernel_feature_tool_->KernelFeatureEnable(error, name, result,
-                                                   err_str);
-}
-
-bool DebugdDBusAdaptor::KernelFeatureList(brillo::ErrorPtr* error,
-                                          bool* result,
-                                          std::string* csv) {
-  return kernel_feature_tool_->KernelFeatureList(error, result, csv);
 }
 
 bool DebugdDBusAdaptor::DRMTraceSetCategories(brillo::ErrorPtr* error,
