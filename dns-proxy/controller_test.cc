@@ -5,6 +5,7 @@
 #include "dns-proxy/controller.h"
 
 #include <memory>
+#include <set>
 #include <string>
 #include <utility>
 
@@ -57,6 +58,31 @@ TEST_F(ControllerTest, ClearProxyAddrs) {
   EXPECT_CALL(*resolv_conf_ptr_, SetDNSProxyAddresses(IsEmpty()));
   Controller::ProxyProc proc(Proxy::Type::kSystem, /*ifname=*/"");
   controller_->OnMessage(proc, msg);
+}
+
+TEST_F(ControllerTest, ProxyProcOrdering) {
+  Controller::ProxyProc system_eth0(Proxy::Type::kSystem, "eth0");
+  Controller::ProxyProc arc_empty(Proxy::Type::kARC, "");
+  Controller::ProxyProc arc_wlan0(Proxy::Type::kARC, "wlan0");
+
+  // Strict weak ordering must hold even when type and ifname orderings oppose.
+  EXPECT_TRUE(system_eth0 < arc_empty);
+  EXPECT_FALSE(arc_empty < system_eth0);
+  EXPECT_TRUE(arc_empty < arc_wlan0);
+  EXPECT_FALSE(arc_wlan0 < arc_empty);
+
+  std::set<Controller::ProxyProc> procs = {system_eth0, arc_empty, arc_wlan0};
+  EXPECT_EQ(procs.size(), 3u);
+  EXPECT_NE(procs.find(system_eth0), procs.end());
+  EXPECT_NE(procs.find(arc_empty), procs.end());
+  EXPECT_NE(procs.find(arc_wlan0), procs.end());
+
+  // |pid| is ignored when comparing ProxyProc keys.
+  Controller::ProxyProc with_pid(Proxy::Type::kARC, "wlan0");
+  with_pid.pid = 1234;
+  EXPECT_FALSE(arc_wlan0 < with_pid);
+  EXPECT_FALSE(with_pid < arc_wlan0);
+  EXPECT_NE(procs.find(with_pid), procs.end());
 }
 
 }  // namespace dns_proxy

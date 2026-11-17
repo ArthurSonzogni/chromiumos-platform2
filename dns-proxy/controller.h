@@ -10,6 +10,7 @@
 #include <memory>
 #include <set>
 #include <string>
+#include <tuple>
 
 #include <base/memory/weak_ptr.h>
 #include <brillo/daemons/dbus_daemon.h>
@@ -58,9 +59,11 @@ class Controller : public brillo::DBusDaemon {
       return stream;
     }
 
-    // |pid| is intentionally excluded as only the strings are used as a key.
+    // |pid| is intentionally excluded so ProxyProc can be looked up by type and
+    // ifname.
     bool operator<(const ProxyProc& that) const {
-      return (opts.type < that.opts.type || opts.ifname < that.opts.ifname);
+      return std::tie(opts.type, opts.ifname) <
+             std::tie(that.opts.type, that.opts.ifname);
     }
 
     pid_t pid;
@@ -120,6 +123,7 @@ class Controller : public brillo::DBusDaemon {
 
   FRIEND_TEST(ControllerTest, SetProxyAddrs);
   FRIEND_TEST(ControllerTest, ClearProxyAddrs);
+  FRIEND_TEST(ControllerTest, ProxyProcOrdering);
 
   const std::string progname_;
   const std::string vmodule_;
