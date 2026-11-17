@@ -3,10 +3,18 @@
 # found in the LICENSE file.
 
 group("tmpfiles.d") {
-  deps = [ ":install_tmpfiles_config" ]
+  deps = [
+    ":install_tmpfiles_config",
+    ":install_tmpfiles_ondemand_config",
+  ]
 }
 
 install_config("install_tmpfiles_config") {
+  sources = [ "printscanmgr.conf" ]
+  install_path = "tmpfilesd"
+}
+
+install_config("install_tmpfiles_ondemand_config") {
   sources = [ "on-demand/printscan-debug-cleanup.conf" ]
   install_path = "tmpfiled_ondemand"
 }
