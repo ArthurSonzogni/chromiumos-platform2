@@ -51,21 +51,65 @@ TEST(StartVMHelperTest, TestClassifyVmVariants) {
   fake_request_vm_type.set_vm_type(VmInfo::BRUSCHETTA);
   EXPECT_EQ(internal::ClassifyVm(fake_request_vm_type),
             apps::VmType::BRUSCHETTA);
+  fake_request_vm_type.set_vm_type(VmInfo::ARC_VM);
+  EXPECT_EQ(internal::ClassifyVm(fake_request_vm_type), apps::VmType::ARCVM);
+  fake_request_vm_type.set_vm_type(VmInfo::PLUGIN_VM);
+  EXPECT_EQ(internal::ClassifyVm(fake_request_vm_type),
+            apps::VmType::PLUGIN_VM);
   fake_request_vm_type.set_vm_type(VmInfo::UNKNOWN);
   EXPECT_EQ(internal::ClassifyVm(fake_request_vm_type), apps::VmType::UNKNOWN);
 
-  // Classify vm by dlc_id with UNKNOWN vm_type
+  // Classify vm by dlc_id / bios_dlc_id with UNKNOWN vm_type
   fake_request_vm_type.mutable_vm()->set_dlc_id(kBorealisBiosDlcId);
   EXPECT_EQ(internal::ClassifyVm(fake_request_vm_type), apps::VmType::BOREALIS);
   fake_request_vm_type.mutable_vm()->set_dlc_id(kBruschettaBiosDlcId);
   EXPECT_EQ(internal::ClassifyVm(fake_request_vm_type),
             apps::VmType::BRUSCHETTA);
   fake_request_vm_type.clear_vm();
+  fake_request_vm_type.mutable_vm()->set_bios_dlc_id(kBruschettaBiosDlcId);
+  EXPECT_EQ(internal::ClassifyVm(fake_request_vm_type),
+            apps::VmType::BRUSCHETTA);
+  fake_request_vm_type.clear_vm();
+  fake_request_vm_type.mutable_vm()->set_dlc_id(kTerminaDlcId);
+  EXPECT_EQ(internal::ClassifyVm(fake_request_vm_type), apps::VmType::TERMINA);
+  fake_request_vm_type.clear_vm();
+
+  // Bruschetta indicators take precedence over TERMINA vm_type
+  fake_request_vm_type.set_vm_type(VmInfo::TERMINA);
+  fake_request_vm_type.mutable_vm()->set_bios_dlc_id(kBruschettaBiosDlcId);
+  EXPECT_EQ(internal::ClassifyVm(fake_request_vm_type),
+            apps::VmType::BRUSCHETTA);
+  fake_request_vm_type.clear_vm();
+  fake_request_vm_type.set_name("bru");
+  EXPECT_EQ(internal::ClassifyVm(fake_request_vm_type),
+            apps::VmType::BRUSCHETTA);
+  fake_request_vm_type.clear_name();
+  fake_request_vm_type.set_vm_type(VmInfo::UNKNOWN);
 
   // start_termina boolean function specify TERMINA VM
   fake_request_vm_type.set_start_termina(true);
   EXPECT_EQ(internal::ClassifyVm(fake_request_vm_type), apps::VmType::TERMINA);
   fake_request_vm_type.set_start_termina(false);
+
+  // Non-termina dlc_id or tools_dlc_id prevents TERMINA classification.
+  fake_request_vm_type.set_vm_type(VmInfo::TERMINA);
+  fake_request_vm_type.mutable_vm()->set_dlc_id("other-dlc");
+  EXPECT_EQ(internal::ClassifyVm(fake_request_vm_type), apps::VmType::UNKNOWN);
+  fake_request_vm_type.clear_vm();
+
+  fake_request_vm_type.mutable_vm()->set_tools_dlc_id("termina-tools-dlc");
+  EXPECT_EQ(internal::ClassifyVm(fake_request_vm_type), apps::VmType::UNKNOWN);
+  fake_request_vm_type.mutable_vm()->set_tools_dlc_id(kTerminaDlcId);
+  EXPECT_EQ(internal::ClassifyVm(fake_request_vm_type), apps::VmType::TERMINA);
+  fake_request_vm_type.clear_vm();
+  fake_request_vm_type.set_vm_type(VmInfo::UNKNOWN);
+
+  // Custom boot FDs (e.g. `vmc start --kernel ... --initrd ... termina`)
+  // still classify as TERMINA so start_termina dev workflows keep working.
+  fake_request_vm_type.set_start_termina(true);
+  fake_request_vm_type.add_fds(StartVmRequest_FdType_KERNEL);
+  fake_request_vm_type.add_fds(StartVmRequest_FdType_INITRD);
+  EXPECT_EQ(internal::ClassifyVm(fake_request_vm_type), apps::VmType::TERMINA);
 }
 
 TEST(StartVMHelperTest, TestGetVmCpuArgs) {

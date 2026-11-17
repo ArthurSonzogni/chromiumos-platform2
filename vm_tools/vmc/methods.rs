@@ -123,6 +123,8 @@ pub enum ChromeOSError {
     NoVmTechnologyEnabled,
     OpenUserFile(PathBuf, std::io::Error),
     RetrieveActiveSessions,
+    RootShellNotAllowedForVmType,
+    RootShellNotSupportedForBaguette,
     ToolsDlcNotAllowed(String),
 }
 
@@ -170,7 +172,7 @@ impl fmt::Display for ChromeOSError {
                 write!(f, "failed to create container: `{:?}`: {}", s, reason)
             }
             FailedGetOpenPath(path) => write!(f, "failed to request OpenPath {}", path.display()),
-            FailedGetVmInfo => write!(f, "failed to get vm info"),
+            FailedGetVmInfo => write!(f, "Failed to get vm info (Have you started the VM?)"),
             FailedAttachUsbToContainer(s, reason) => {
                 write!(
                     f,
@@ -232,6 +234,14 @@ impl fmt::Display for ChromeOSError {
             NoVmTechnologyEnabled => write!(f, "neither Crostini nor Bruschetta VMs are enabled"),
             OpenUserFile(p, e) => write!(f, "failed to open `{}`: {}", p.display(), e),
             RetrieveActiveSessions => write!(f, "failed to retrieve active sessions"),
+            RootShellNotAllowedForVmType => write!(
+                f,
+                "root shell is not allowed for this VM type outside developer mode"
+            ),
+            RootShellNotSupportedForBaguette => write!(
+                f,
+                "root shell is not supported for Baguette VMs; use sudo inside the shell instead"
+            ),
             ToolsDlcNotAllowed(dlc) => write!(f, "tools dlc `{}` is not allowed", dlc),
         }
     }
@@ -586,6 +596,30 @@ fn concierge<'a>(connection: &Connection, timeout: Duration) -> blocking::Proxy<
         VM_CONCIERGE_SERVICE_PATH,
         timeout,
     )
+}
+
+fn build_vsh_root_args(vm_info: &VmInfo, dev_mode: bool) -> Result<Vec<String>, ChromeOSError> {
+    let vm_type = vm_info.vm_type.enum_value_or_default();
+    if vm_type == VmType::BAGUETTE {
+        return Err(RootShellNotSupportedForBaguette);
+    }
+    if !dev_mode && vm_type != VmType::TERMINA {
+        return Err(RootShellNotAllowedForVmType);
+    }
+    // Reject reserved Linux vsock CIDs (0=HYPERVISOR, 1=LOCAL, 2=HOST, u32::MAX=ANY) and
+    // out-of-range values.
+    if !(3..u32::MAX as i64).contains(&vm_info.cid) {
+        return Err(FailedGetVmInfo);
+    }
+    // Pass the validated VM's CID directly to vsh instead of --vm_name so vsh does not
+    // re-resolve the name (Concierge allocates monotonically increasing CIDs).
+    Ok(vec![
+        format!("--cid={}", vm_info.cid),
+        "--user=root".to_string(),
+        "--".to_string(),
+        "LXD_DIR=/mnt/stateful/lxd".to_string(),
+        "LXD_CONF=/mnt/stateful/lxd_conf".to_string(),
+    ])
 }
 
 fn cicerone<'a>(connection: &Connection, timeout: Duration) -> blocking::Proxy<'a, &Connection> {
@@ -2353,6 +2387,18 @@ impl Methods {
         Ok(())
     }
 
+    pub fn vsh_exec_root(
+        &mut self,
+        vm_name: &str,
+        user_id_hash: &str,
+    ) -> Result<(), Box<dyn Error>> {
+        self.ensure_vm_technology_enabled(user_id_hash)?;
+        let vm_info = self.get_vm_info(vm_name, user_id_hash)?;
+        let args = build_vsh_root_args(&vm_info, is_dev_mode().unwrap_or_default())?;
+        Command::new("vsh").args(args).status()?;
+        Ok(())
+    }
+
     pub fn vsh_exec_container(
         &mut self,
         vm_name: &str,
@@ -2770,5 +2816,51 @@ mod tests {
         // Disallow absolute path outside allowed roots
         assert!(open_user_path("dummy", "/etc/passwd", None, &options).is_err());
         assert!(open_user_path("dummy", "/tmp/malicious.txt", None, &options).is_err());
+    }
+
+    #[test]
+    fn test_build_vsh_root_args() {
+        use VmType::*;
+
+        let vm_info = |vt: VmType, cid: i64| {
+            let mut info = VmInfo::new();
+            info.vm_type = vt.into();
+            info.cid = cid;
+            info
+        };
+
+        assert_eq!(
+            build_vsh_root_args(&vm_info(TERMINA, 42), false).unwrap(),
+            vec![
+                "--cid=42",
+                "--user=root",
+                "--",
+                "LXD_DIR=/mnt/stateful/lxd",
+                "LXD_CONF=/mnt/stateful/lxd_conf",
+            ]
+        );
+        for cid in [-1, 0, 1, 2, u32::MAX as i64, u32::MAX as i64 + 1] {
+            assert!(matches!(
+                build_vsh_root_args(&vm_info(TERMINA, cid), true),
+                Err(FailedGetVmInfo)
+            ));
+        }
+
+        for vt in [UNKNOWN, ARC_VM, BRUSCHETTA, BOREALIS, PLUGIN_VM] {
+            assert!(matches!(
+                build_vsh_root_args(&vm_info(vt, 32), false),
+                Err(RootShellNotAllowedForVmType)
+            ));
+            let args = build_vsh_root_args(&vm_info(vt, 32), true).unwrap();
+            assert!(args.iter().any(|a| a == "--cid=32"));
+            assert!(args.iter().any(|a| a == "--user=root"));
+        }
+
+        for dev in [false, true] {
+            assert!(matches!(
+                build_vsh_root_args(&vm_info(BAGUETTE, 32), dev),
+                Err(RootShellNotSupportedForBaguette)
+            ));
+        }
     }
 }

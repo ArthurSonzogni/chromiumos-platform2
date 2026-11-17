@@ -391,6 +391,23 @@ impl<'a, 'b, 'c> Command<'a, 'b, 'c> {
         Ok(())
     }
 
+    fn root(&mut self) -> VmcResult {
+        if self.args.contains(&"--help") || self.args.contains(&"-h") {
+            println!("Usage: vmc root <vm name>");
+            return Ok(());
+        }
+
+        if self.args.len() != 1 {
+            return Err(ExpectedName.into());
+        }
+
+        let vm_name = self.args[0];
+
+        try_command!(self.methods.vsh_exec_root(vm_name, self.user_id_hash));
+
+        Ok(())
+    }
+
     fn launch(&mut self) -> VmcResult {
         if self.args.is_empty() {
             return Err(ExpectedName.into());
@@ -1131,6 +1148,7 @@ const USAGE: &str = " [
            [--timeout PARAM] [--no-shell] [--user NAME] [--user-uid PARAM] \
            [--user-group PARAM]... <vm name>
   |  stop <vm name>
+  |  root <vm name>
   |  launch <main descriptor> [<descriptor>...]
   |  create [-p] [--size SIZE] --vm-type <vm type> <vm name> \
             [<source media> [<removable storage name>]] [-- additional parameters]
@@ -1215,6 +1233,7 @@ impl Vmc<'_> {
         match command_name {
             "start" => command.start(),
             "stop" => command.stop(),
+            "root" => command.root(),
             "launch" => command.launch(),
             "create" => command.create(),
             "create-extra-disk" => command.create_extra_disk(),
@@ -1457,6 +1476,9 @@ mod tests {
             &["vmc", "start", "--tools-dlc", "my-dlc", "termina"],
             &["vmc", "start", "--tools-dlc=my-dlc", "termina"],
             &["vmc", "stop", "termina"],
+            &["vmc", "root", "termina"],
+            &["vmc", "root", "--help"],
+            &["vmc", "root", "-h"],
             &["vmc", "launch", "foo"],
             &["vmc", "launch", "a", "b", "c", "d", "e", "f"],
             &["vmc", "create", "--vm-type", "baguette", "termina"],
@@ -1564,6 +1586,8 @@ mod tests {
             &["vmc", "start", "termina", "--bios-dlc"],
             &["vmc", "stop"],
             &["vmc", "stop", "termina", "extra args"],
+            &["vmc", "root"],
+            &["vmc", "root", "termina", "extra args"],
             &["vmc", "launch"],
             &["vmc", "create", "termina"],
             &["vmc", "create", "--size", "1000000", "termina"],

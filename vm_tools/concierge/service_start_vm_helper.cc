@@ -54,18 +54,32 @@ apps::VmType ClassifyVm(const StartVmRequest& request) {
   if (request.vm_type() == VmInfo::BAGUETTE) {
     return apps::VmType::BAGUETTE;
   }
+  if (request.vm_type() == VmInfo::ARC_VM) {
+    return apps::VmType::ARCVM;
+  }
+  if (request.vm_type() == VmInfo::PLUGIN_VM) {
+    return apps::VmType::PLUGIN_VM;
+  }
   if (request.vm_type() == VmInfo::BOREALIS ||
       request.vm().dlc_id() == kBorealisBiosDlcId) {
     return apps::VmType::BOREALIS;
   }
-  if (request.vm_type() == VmInfo::TERMINA || request.start_termina()) {
-    return apps::VmType::TERMINA;
-  }
   // Bruschetta VMs are distinguished by having a separate bios as a dlc.
   if (request.vm_type() == VmInfo::BRUSCHETTA ||
       request.vm().dlc_id() == kBruschettaBiosDlcId ||
+      request.vm().bios_dlc_id() == kBruschettaBiosDlcId ||
       request.name() == "bru") {
     return apps::VmType::BRUSCHETTA;
+  }
+  const bool has_non_termina_dlc =
+      (!request.vm().dlc_id().empty() &&
+       request.vm().dlc_id() != kTerminaDlcId) ||
+      (!request.vm().tools_dlc_id().empty() &&
+       request.vm().tools_dlc_id() != kTerminaDlcId);
+  if (!has_non_termina_dlc &&
+      (request.vm_type() == VmInfo::TERMINA || request.start_termina() ||
+       request.vm().dlc_id() == kTerminaDlcId)) {
+    return apps::VmType::TERMINA;
   }
   return apps::VmType::UNKNOWN;
 }

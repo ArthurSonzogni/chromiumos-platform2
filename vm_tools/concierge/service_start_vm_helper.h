@@ -36,6 +36,9 @@ constexpr char kVmKernelName[] = "vm_kernel";
 // Name of the VM rootfs image.
 constexpr char kVmRootfsName[] = "vm_rootfs.img";
 
+// The Id of the DLC that supplies the Termina VM image.
+constexpr char kTerminaDlcId[] = "termina-dlc";
+
 // The Id of the DLC that supplies the Bios for the Bruschetta VM.
 constexpr char kBruschettaBiosDlcId[] = "edk2-ovmf-dlc";
 
