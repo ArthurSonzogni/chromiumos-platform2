@@ -6,6 +6,8 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include <memory>
+
 #include <base/command_line.h>
 #include <base/files/file_path.h>
 #include <base/files/file_util.h>
@@ -17,8 +19,6 @@
 #include <chromeos/dbus/service_constants.h>
 #include <chromeos/libminijail.h>
 #include <chromeos/scoped_minijail.h>
-
-#include <memory>
 
 #include "debugd/src/debugd_dbus_adaptor.h"
 
@@ -84,15 +84,6 @@ void enter_vfs_namespace() {
   PCHECK(mj_call(minijail_bind(j.get(), "/run/cups", "/run/cups", 0)));
   // Mount /run/ippusb to be able to communicate with CUPS.
   PCHECK(mj_call(minijail_bind(j.get(), "/run/ippusb", "/run/ippusb", 0)));
-
-  // Mount writable debug directories for cups, ippusb, and lorgnette for use
-  // with printscan_tool.
-  PCHECK(
-      mj_call(minijail_bind(j.get(), "/run/cups/debug", "/run/cups/debug", 1)));
-  PCHECK(mj_call(
-      minijail_bind(j.get(), "/run/ippusb/debug", "/run/ippusb/debug", 1)));
-  PCHECK(mj_call(minijail_bind(j.get(), "/run/lorgnette/debug",
-                               "/run/lorgnette/debug", 1)));
 
   // In case we start before avahi-daemon, make sure the path exists.
   mkdir("/var/run/avahi-daemon", 0755);
