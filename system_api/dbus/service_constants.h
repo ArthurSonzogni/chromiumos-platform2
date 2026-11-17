@@ -260,8 +260,6 @@ const char kChromeFeaturesServiceIsFsNosymfollowEnabledMethod[] =
     "IsFsNosymfollowEnabled";
 const char kChromeFeaturesServiceIsPeripheralDataAccessEnabledMethod[] =
     "IsPeripheralDataAccessEnabled";
-const char kChromeFeaturesServiceIsDNSProxyEnabledMethod[] =
-    "IsDNSProxyEnabled";
 const char kChromeFeaturesServiceIsSuspendToDiskEnabledMethod[] =
     "IsSuspendToDiskEnabled";
 
