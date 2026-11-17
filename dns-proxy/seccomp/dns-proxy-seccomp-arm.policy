@@ -70,7 +70,6 @@ rt_sigtimedwait_time64: 1
 pread64: 1
 getdents64: 1
 dup2: 1
-unshare: 1
 prctl: 1
 open: 1
 mount: 1

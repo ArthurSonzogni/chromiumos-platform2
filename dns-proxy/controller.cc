@@ -249,7 +249,6 @@ void Controller::RunProxy(Proxy::Type type, const std::string& ifname) {
   minijail_forward_signals(jail.get());
   minijail_reset_signal_mask(jail.get());
   minijail_reset_signal_handlers(jail.get());
-  minijail_run_as_init(jail.get());
   minijail_preserve_fd(jail.get(), proxy_fd.get(), proxy_fd.get());
   minijail_close_open_fds(jail.get());
 

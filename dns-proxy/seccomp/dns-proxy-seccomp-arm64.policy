@@ -63,7 +63,6 @@ pread64: 1
 getdents64: 1
 dup: 1
 dup3: 1
-unshare: 1
 prctl: 1
 mount: 1
 writev: 1
