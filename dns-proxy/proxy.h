@@ -74,8 +74,6 @@ class Proxy : public brillo::DBusDaemon {
                                                 int max_num_retries);
 
  private:
-  static const uint8_t kMaxShillPropertyRetries = 10;
-
   // Helper for parsing and applying shill's DNSProxyDOHProviders property.
   class DoHConfig {
    public:

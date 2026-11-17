@@ -88,7 +88,6 @@ class Controller : public brillo::DBusDaemon {
   };
 
   void Setup();
-  void SetupPatchpanel();
   void OnPatchpanelReady(bool success);
   void OnPatchpanelReset(bool reset);
   void OnShillReady(bool success);
@@ -108,11 +107,6 @@ class Controller : public brillo::DBusDaemon {
   // proxy).
   void OnMessageFailure(const ProxyProc& proc);
   void OnMessage(const ProxyProc& proc, const SubprocessMessage& msg);
-
-  // Callback used to run/kill default proxy based on its dependencies.
-  // |has_deps| will be true if either VPN or a single-networked guest OS is
-  // running.
-  void EvalDefaultProxyDeps(bool has_deps);
 
   // Notified by shill whenever the default device changes.
   void OnDefaultDeviceChanged(const shill::Client::Device* const device);
