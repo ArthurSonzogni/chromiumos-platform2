@@ -889,7 +889,7 @@ bool Datapath::StartDnsRedirection(const DnsRedirectionRule& rule) {
       // address.
       if (!ModifyDnsProxyAcceptRule(family, rule, Iptables::Command::kA)) {
         LOG(ERROR) << "Failed to add DNS proxy accept rule for "
-                   << rule.host_ifname;
+                   << rule.proxy_address;
         return false;
       }
       break;
@@ -918,7 +918,7 @@ bool Datapath::StartDnsRedirection(const DnsRedirectionRule& rule) {
       }
       if (!ModifyDnsProxyAcceptRule(family, rule, Iptables::Command::kA)) {
         LOG(ERROR) << "Failed to add DNS proxy accept rule for "
-                   << rule.host_ifname;
+                   << rule.proxy_address;
         return false;
       }
       break;

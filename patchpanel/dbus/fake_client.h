@@ -63,11 +63,11 @@ class BRILLO_EXPORT FakeClient : public Client {
 
   void SetVpnLockdown(bool enable) override;
 
-  base::ScopedFD RedirectDns(Client::DnsRedirectionRequestType type,
-                             const std::string& input_ifname,
-                             const std::string& proxy_address,
-                             const std::vector<std::string>& nameservers,
-                             const std::string& host_ifname) override;
+  base::ScopedFD RedirectDns(
+      Client::DnsRedirectionRequestType type,
+      const std::string& input_ifname,
+      const std::string& proxy_address,
+      const std::vector<std::string>& nameservers) override;
 
   std::vector<Client::VirtualDevice> GetDevices() override;
 

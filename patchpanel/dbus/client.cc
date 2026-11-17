@@ -791,11 +791,11 @@ class ClientImpl : public Client {
 
   void SetVpnLockdown(bool enable) override;
 
-  base::ScopedFD RedirectDns(Client::DnsRedirectionRequestType type,
-                             const std::string& input_ifname,
-                             const std::string& proxy_address,
-                             const std::vector<std::string>& nameservers,
-                             const std::string& host_ifname) override;
+  base::ScopedFD RedirectDns(
+      Client::DnsRedirectionRequestType type,
+      const std::string& input_ifname,
+      const std::string& proxy_address,
+      const std::vector<std::string>& nameservers) override;
 
   std::vector<Client::VirtualDevice> GetDevices() override;
 
@@ -1251,13 +1251,11 @@ base::ScopedFD ClientImpl::RedirectDns(
     Client::DnsRedirectionRequestType type,
     const std::string& input_ifname,
     const std::string& proxy_address,
-    const std::vector<std::string>& nameservers,
-    const std::string& host_ifname) {
+    const std::vector<std::string>& nameservers) {
   SetDnsRedirectionRuleRequest request;
   request.set_type(ConvertDnsRedirectionRequestType(type));
   request.set_input_ifname(input_ifname);
   request.set_proxy_address(proxy_address);
-  request.set_host_ifname(host_ifname);
   for (const auto& nameserver : nameservers) {
     request.add_nameservers(nameserver);
   }

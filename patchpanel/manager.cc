@@ -911,7 +911,6 @@ bool Manager::SetDnsRedirectionRule(const SetDnsRedirectionRuleRequest& request,
   DnsRedirectionRule rule{.type = request.type(),
                           .input_ifname = request.input_ifname(),
                           .proxy_address = *proxy_address,
-                          .host_ifname = request.host_ifname(),
                           .cancel_lifeline_fd = std::move(cancel_lifeline_fd)};
 
   for (const auto& ns : request.nameservers()) {
@@ -926,12 +925,6 @@ bool Manager::SetDnsRedirectionRule(const SetDnsRedirectionRuleRequest& request,
   if (!datapath_.StartDnsRedirection(rule)) {
     LOG(ERROR) << __func__ << ": Failed to setup datapath";
     return false;
-  }
-  // Notify GuestIPv6Service to add a route for the IPv6 proxy address to the
-  // namespace if it did not exist yet, so that the address is reachable.
-  if (rule.proxy_address.GetFamily() == net_base::IPFamily::kIPv6) {
-    ipv6_svc_.RegisterDownstreamNeighborIP(rule.host_ifname,
-                                           *rule.proxy_address.ToIPv6Address());
   }
 
   // Propagate DNS proxy addresses change.

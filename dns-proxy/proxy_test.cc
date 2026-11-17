@@ -163,8 +163,7 @@ class MockPatchpanelClient : public patchpanel::FakeClient {
               (patchpanel::Client::DnsRedirectionRequestType,
                const std::string&,
                const std::string&,
-               const std::vector<std::string>&,
-               const std::string&),
+               const std::vector<std::string>&),
               (override));
   MOCK_METHOD(std::vector<patchpanel::Client::VirtualDevice>,
               GetDevices,
@@ -1015,19 +1014,19 @@ TEST_F(ProxyTest, SystemProxy_SetsDnsRedirectionRule) {
       *patchpanel_client_,
       RedirectDns(
           patchpanel::Client::DnsRedirectionRequestType::kExcludeDestination,
-          IsEmpty(), ipv4_address_->ToString(), IsEmpty(), IsEmpty()))
+          IsEmpty(), ipv4_address_->ToString(), IsEmpty()))
       .WillOnce(Return(ByMove(base::ScopedFD(make_fd()))));
   EXPECT_CALL(
       *patchpanel_client_,
       RedirectDns(
           patchpanel::Client::DnsRedirectionRequestType::kExcludeDestination,
-          IsEmpty(), ipv6_address_->ToString(), IsEmpty(), IsEmpty()))
+          IsEmpty(), ipv6_address_->ToString(), IsEmpty()))
       .WillOnce(Return(ByMove(base::ScopedFD(make_fd()))));
   proxy_->OnDefaultDeviceChanged(dev.get());
 
   // System proxy does not call patchpanel on Parallels VM, ARC, or
   // ConnectedNamespace started.
-  EXPECT_CALL(*patchpanel_client_, RedirectDns(_, _, _, _, _)).Times(0);
+  EXPECT_CALL(*patchpanel_client_, RedirectDns(_, _, _, _)).Times(0);
   proxy_->OnVirtualDeviceChanged(
       patchpanel::Client::VirtualDeviceEvent::kAdded,
       virtualdev(patchpanel::Client::GuestType::kParallelsVm, "vmtap1",
@@ -1069,15 +1068,15 @@ TEST_F(ProxyTest, DefaultProxy_SetDnsRedirectionRuleDeviceAlreadyStarted) {
   SetListenAddresses(ipv4_address_, ipv6_address_);
 
   // Set DNS redirection rule.
-  EXPECT_CALL(*patchpanel_client_,
-              RedirectDns(patchpanel::Client::DnsRedirectionRequestType::kUser,
-                          IsEmpty(), ipv4_address_->ToString(),
-                          ElementsAre("8.8.8.8"), IsEmpty()))
+  EXPECT_CALL(
+      *patchpanel_client_,
+      RedirectDns(patchpanel::Client::DnsRedirectionRequestType::kUser,
+                  IsEmpty(), ipv4_address_->ToString(), ElementsAre("8.8.8.8")))
       .WillOnce(Return(ByMove(base::ScopedFD(make_fd()))));
   EXPECT_CALL(*patchpanel_client_,
               RedirectDns(patchpanel::Client::DnsRedirectionRequestType::kUser,
                           IsEmpty(), ipv6_address_->ToString(),
-                          ElementsAre("2001:4860:4860::8888"), IsEmpty()))
+                          ElementsAre("2001:4860:4860::8888")))
       .WillOnce(Return(ByMove(base::ScopedFD(make_fd()))));
   proxy_->ApplyDeviceUpdate();
   EXPECT_EQ(proxy_->lifeline_fds_.size(), 2);
@@ -1088,7 +1087,7 @@ TEST_F(ProxyTest, DefaultProxy_SetDnsRedirectionRuleNewDeviceStarted) {
   SetListenAddresses(ipv4_address_, ipv6_address_);
 
   // Empty active device.
-  EXPECT_CALL(*patchpanel_client_, RedirectDns(_, _, _, _, _)).Times(0);
+  EXPECT_CALL(*patchpanel_client_, RedirectDns(_, _, _, _)).Times(0);
   proxy_->ApplyDeviceUpdate();
   EXPECT_EQ(proxy_->lifeline_fds_.size(), 0);
 
@@ -1096,15 +1095,15 @@ TEST_F(ProxyTest, DefaultProxy_SetDnsRedirectionRuleNewDeviceStarted) {
   auto dev = ShillDevice(shill::Client::Device::ConnectionState::kOnline,
                          shill::Client::Device::Type::kEthernet, "eth0",
                          {"8.8.8.8"}, {"2001:4860:4860::8888"});
-  EXPECT_CALL(*patchpanel_client_,
-              RedirectDns(patchpanel::Client::DnsRedirectionRequestType::kUser,
-                          IsEmpty(), ipv4_address_->ToString(),
-                          ElementsAre("8.8.8.8"), IsEmpty()))
+  EXPECT_CALL(
+      *patchpanel_client_,
+      RedirectDns(patchpanel::Client::DnsRedirectionRequestType::kUser,
+                  IsEmpty(), ipv4_address_->ToString(), ElementsAre("8.8.8.8")))
       .WillOnce(Return(ByMove(base::ScopedFD(make_fd()))));
   EXPECT_CALL(*patchpanel_client_,
               RedirectDns(patchpanel::Client::DnsRedirectionRequestType::kUser,
                           IsEmpty(), ipv6_address_->ToString(),
-                          ElementsAre("2001:4860:4860::8888"), IsEmpty()))
+                          ElementsAre("2001:4860:4860::8888")))
       .WillOnce(Return(ByMove(base::ScopedFD(make_fd()))));
   proxy_->OnDefaultDeviceChanged(dev.get());
   EXPECT_EQ(proxy_->lifeline_fds_.size(), 2);
@@ -1126,13 +1125,12 @@ TEST_F(ProxyTest, DefaultProxy_SetDnsRedirectionRuleGuest) {
   EXPECT_CALL(
       *patchpanel_client_,
       RedirectDns(patchpanel::Client::DnsRedirectionRequestType::kDefault,
-                  "vmtap0", plugin_vm_dev.host_ipv4_addr.ToString(), IsEmpty(),
-                  IsEmpty()))
+                  "vmtap0", plugin_vm_dev.host_ipv4_addr.ToString(), IsEmpty()))
       .WillOnce(Return(ByMove(base::ScopedFD(make_fd()))));
   EXPECT_CALL(
       *patchpanel_client_,
       RedirectDns(patchpanel::Client::DnsRedirectionRequestType::kDefault,
-                  "vmtap0", guest_ipv6_addr.ToString(), IsEmpty(), IsEmpty()))
+                  "vmtap0", guest_ipv6_addr.ToString(), IsEmpty()))
       .WillOnce(Return(ByMove(base::ScopedFD(make_fd()))));
   proxy_->OnVirtualDeviceChanged(patchpanel::Client::VirtualDeviceEvent::kAdded,
                                  plugin_vm_dev);
@@ -1154,13 +1152,12 @@ TEST_F(ProxyTest, DefaultProxy_SetDnsRedirectionRuleGuest) {
       *patchpanel_client_,
       RedirectDns(patchpanel::Client::DnsRedirectionRequestType::kDefault,
                   "veth0", connected_ns_dev.host_ipv4_addr.ToString(),
-                  IsEmpty(), IsEmpty()))
+                  IsEmpty()))
       .WillOnce(Return(ByMove(base::ScopedFD(make_fd()))));
   EXPECT_CALL(
       *patchpanel_client_,
       RedirectDns(patchpanel::Client::DnsRedirectionRequestType::kDefault,
-                  "veth0", connected_ns_ipv6_addr.ToString(), IsEmpty(),
-                  IsEmpty()))
+                  "veth0", connected_ns_ipv6_addr.ToString(), IsEmpty()))
       .WillOnce(Return(ByMove(base::ScopedFD(make_fd()))));
   proxy_->OnVirtualDeviceChanged(patchpanel::Client::VirtualDeviceEvent::kAdded,
                                  connected_ns_dev);
@@ -1234,7 +1231,7 @@ TEST_F(ProxyTest, DefaultProxy_NeverSetsDnsRedirectionRuleOtherGuest) {
   SetListenAddresses(ipv4_address_, ipv6_address_);
 
   // Other guest started.
-  EXPECT_CALL(*patchpanel_client_, RedirectDns(_, _, _, _, _)).Times(0);
+  EXPECT_CALL(*patchpanel_client_, RedirectDns(_, _, _, _)).Times(0);
   proxy_->OnVirtualDeviceChanged(
       patchpanel::Client::VirtualDeviceEvent::kAdded,
       virtualdev(patchpanel::Client::GuestType::kArcContainer, "arc_eth0",
@@ -1269,15 +1266,15 @@ TEST_F(ProxyTest, DefaultProxy_SetDnsRedirectionRuleWithoutIPv6) {
   auto dev = ShillDevice(shill::Client::Device::ConnectionState::kOnline,
                          shill::Client::Device::Type::kEthernet, "eth0",
                          {"8.8.8.8"}, {"2001:4860:4860::8888"});
-  EXPECT_CALL(*patchpanel_client_,
-              RedirectDns(patchpanel::Client::DnsRedirectionRequestType::kUser,
-                          IsEmpty(), ipv4_address_->ToString(),
-                          ElementsAre("8.8.8.8"), IsEmpty()))
+  EXPECT_CALL(
+      *patchpanel_client_,
+      RedirectDns(patchpanel::Client::DnsRedirectionRequestType::kUser,
+                  IsEmpty(), ipv4_address_->ToString(), ElementsAre("8.8.8.8")))
       .WillOnce(Return(ByMove(base::ScopedFD(make_fd()))));
   EXPECT_CALL(*patchpanel_client_,
               RedirectDns(patchpanel::Client::DnsRedirectionRequestType::kUser,
                           IsEmpty(), ipv6_address_->ToString(),
-                          ElementsAre("2001:4860:4860::8888"), IsEmpty()))
+                          ElementsAre("2001:4860:4860::8888")))
       .WillOnce(Return(ByMove(base::ScopedFD(make_fd()))));
   proxy_->OnDefaultDeviceChanged(dev.get());
   EXPECT_EQ(proxy_->lifeline_fds_.size(), 2);
@@ -1290,8 +1287,7 @@ TEST_F(ProxyTest, DefaultProxy_SetDnsRedirectionRuleWithoutIPv6) {
   EXPECT_CALL(
       *patchpanel_client_,
       RedirectDns(patchpanel::Client::DnsRedirectionRequestType::kDefault,
-                  "vmtap0", plugin_vm_dev.host_ipv4_addr.ToString(), IsEmpty(),
-                  IsEmpty()))
+                  "vmtap0", plugin_vm_dev.host_ipv4_addr.ToString(), IsEmpty()))
       .WillOnce(Return(ByMove(base::ScopedFD(make_fd()))));
   proxy_->OnVirtualDeviceChanged(patchpanel::Client::VirtualDeviceEvent::kAdded,
                                  plugin_vm_dev);
@@ -1318,7 +1314,7 @@ TEST_F(ProxyTest, DefaultProxy_SetDnsRedirectionRuleIPv6Added) {
   EXPECT_CALL(
       *patchpanel_client_,
       RedirectDns(patchpanel::Client::DnsRedirectionRequestType::kDefault,
-                  "vmtap0", guest_ipv6_addr.ToString(), IsEmpty(), IsEmpty()))
+                  "vmtap0", guest_ipv6_addr.ToString(), IsEmpty()))
       .WillOnce(Return(ByMove(base::ScopedFD(make_fd()))));
 
   EXPECT_CALL(*resolver_,
@@ -1375,7 +1371,7 @@ TEST_F(ProxyTest, DefaultProxy_SetDnsRedirectionRuleUnrelatedIPv6Added) {
       .WillRepeatedly(
           Return(std::vector<patchpanel::Client::VirtualDevice>{virtualdev(
               patchpanel::Client::GuestType::kTerminaVm, "vmtap0", "eth0")}));
-  EXPECT_CALL(*patchpanel_client_, RedirectDns(_, _, _, _, _)).Times(0);
+  EXPECT_CALL(*patchpanel_client_, RedirectDns(_, _, _, _)).Times(0);
   EXPECT_CALL(*resolver_, ListenUDP(_, _)).Times(0);
   EXPECT_CALL(*resolver_, ListenTCP(_, _)).Times(0);
 
@@ -1421,15 +1417,13 @@ TEST_F(ProxyTest, ArcProxy_SetDnsRedirectionRuleDeviceAlreadyStarted) {
       .WillOnce(Return(std::vector<patchpanel::Client::VirtualDevice>{
           virtualdev(patchpanel::Client::GuestType::kArcVm, "arc_eth0", "eth0",
                      guest_ipv4_addr)}));
-  EXPECT_CALL(
-      *patchpanel_client_,
-      RedirectDns(patchpanel::Client::DnsRedirectionRequestType::kArc,
-                  "arc_eth0", guest_ipv4_addr.ToString(), IsEmpty(), IsEmpty()))
+  EXPECT_CALL(*patchpanel_client_,
+              RedirectDns(patchpanel::Client::DnsRedirectionRequestType::kArc,
+                          "arc_eth0", guest_ipv4_addr.ToString(), IsEmpty()))
       .WillOnce(Return(ByMove(base::ScopedFD(make_fd()))));
-  EXPECT_CALL(
-      *patchpanel_client_,
-      RedirectDns(patchpanel::Client::DnsRedirectionRequestType::kArc,
-                  "arc_eth0", guest_ipv6_addr.ToString(), IsEmpty(), IsEmpty()))
+  EXPECT_CALL(*patchpanel_client_,
+              RedirectDns(patchpanel::Client::DnsRedirectionRequestType::kArc,
+                          "arc_eth0", guest_ipv6_addr.ToString(), IsEmpty()))
       .WillOnce(Return(ByMove(base::ScopedFD(make_fd()))));
   proxy_->ApplyDeviceUpdate();
   EXPECT_EQ(proxy_->lifeline_fds_.size(), 2);
@@ -1447,15 +1441,14 @@ TEST_F(ProxyTest, ArcProxy_SetDnsRedirectionRuleNewDeviceStarted) {
   auto arc_dev =
       virtualdev(patchpanel::Client::GuestType::kArcContainer, "arc_eth0",
                  "eth0", net_base::IPv4Address(192, 168, 1, 1));
-  EXPECT_CALL(*patchpanel_client_,
-              RedirectDns(patchpanel::Client::DnsRedirectionRequestType::kArc,
-                          "arc_eth0", arc_dev.host_ipv4_addr.ToString(),
-                          IsEmpty(), IsEmpty()))
-      .WillOnce(Return(ByMove(base::ScopedFD(make_fd()))));
   EXPECT_CALL(
       *patchpanel_client_,
       RedirectDns(patchpanel::Client::DnsRedirectionRequestType::kArc,
-                  "arc_eth0", guest_ipv6_addr.ToString(), IsEmpty(), IsEmpty()))
+                  "arc_eth0", arc_dev.host_ipv4_addr.ToString(), IsEmpty()))
+      .WillOnce(Return(ByMove(base::ScopedFD(make_fd()))));
+  EXPECT_CALL(*patchpanel_client_,
+              RedirectDns(patchpanel::Client::DnsRedirectionRequestType::kArc,
+                          "arc_eth0", guest_ipv6_addr.ToString(), IsEmpty()))
       .WillOnce(Return(ByMove(base::ScopedFD(make_fd()))));
   proxy_->OnVirtualDeviceChanged(patchpanel::Client::VirtualDeviceEvent::kAdded,
                                  arc_dev);
@@ -1511,7 +1504,7 @@ TEST_F(ProxyTest, ArcProxy_NeverSetsDnsRedirectionRuleOtherGuest) {
   SetListenAddresses(ipv4_address_, ipv6_address_);
 
   // Other guests started.
-  EXPECT_CALL(*patchpanel_client_, RedirectDns(_, _, _, _, _)).Times(0);
+  EXPECT_CALL(*patchpanel_client_, RedirectDns(_, _, _, _)).Times(0);
   proxy_->OnVirtualDeviceChanged(
       patchpanel::Client::VirtualDeviceEvent::kAdded,
       virtualdev(patchpanel::Client::GuestType::kTerminaVm, "vmtap0", "eth0"));
@@ -1552,7 +1545,7 @@ TEST_F(ProxyTest, ArcProxy_NeverSetsDnsRedirectionRuleOtherIfname) {
   SetListenAddresses(ipv4_address_, ipv6_address_);
 
   // ARC guest with other interface started.
-  EXPECT_CALL(*patchpanel_client_, RedirectDns(_, _, _, _, _)).Times(0);
+  EXPECT_CALL(*patchpanel_client_, RedirectDns(_, _, _, _)).Times(0);
   proxy_->OnVirtualDeviceChanged(
       patchpanel::Client::VirtualDeviceEvent::kAdded,
       virtualdev(patchpanel::Client::GuestType::kArcVm, "arc_eth0", "eth0"));
@@ -1591,10 +1584,9 @@ TEST_F(ProxyTest, ArcProxy_SetDnsRedirectionRuleIPv6Added) {
       .WillOnce(
           Return(std::vector<patchpanel::Client::VirtualDevice>{virtualdev(
               patchpanel::Client::GuestType::kArcVm, "arc_eth0", "eth0")}));
-  EXPECT_CALL(
-      *patchpanel_client_,
-      RedirectDns(patchpanel::Client::DnsRedirectionRequestType::kArc,
-                  "arc_eth0", guest_ipv6_addr.ToString(), IsEmpty(), IsEmpty()))
+  EXPECT_CALL(*patchpanel_client_,
+              RedirectDns(patchpanel::Client::DnsRedirectionRequestType::kArc,
+                          "arc_eth0", guest_ipv6_addr.ToString(), IsEmpty()))
       .WillOnce(Return(ByMove(base::ScopedFD(make_fd()))));
 
   EXPECT_CALL(*resolver_,
@@ -1651,7 +1643,7 @@ TEST_F(ProxyTest, ArcProxy_SetDnsRedirectionRuleUnrelatedIPv6Added) {
       .WillRepeatedly(
           Return(std::vector<patchpanel::Client::VirtualDevice>{virtualdev(
               patchpanel::Client::GuestType::kArcVm, "arc_eth0", "eth0")}));
-  EXPECT_CALL(*patchpanel_client_, RedirectDns(_, _, _, _, _)).Times(0);
+  EXPECT_CALL(*patchpanel_client_, RedirectDns(_, _, _, _)).Times(0);
   EXPECT_CALL(*resolver_, ListenUDP(_, _)).Times(0);
   EXPECT_CALL(*resolver_, ListenTCP(_, _)).Times(0);
 

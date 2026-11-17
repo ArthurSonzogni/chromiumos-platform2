@@ -306,8 +306,8 @@ void Proxy::StartDnsRedirection(const std::string& ifname,
       return;
   }
 
-  auto fd = patchpanel_->RedirectDns(type, ifname, addr.ToString(), nameservers,
-                                     /*host_ifname=*/"");
+  auto fd =
+      patchpanel_->RedirectDns(type, ifname, addr.ToString(), nameservers);
   // Restart the proxy if DNS redirection rules are failed to be set up. This
   // is necessary because when DNS proxy is running, /etc/resolv.conf is
   // replaced by the IP address of system proxy. This causes non-system traffic

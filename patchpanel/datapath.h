@@ -119,7 +119,6 @@ struct DnsRedirectionRule {
   std::string input_ifname;
   net_base::IPAddress proxy_address;
   std::vector<net_base::IPAddress> nameservers;
-  std::string host_ifname;
   // Closure to cancel lifeline FD tracking the file descriptor committed by the
   // DBus client.
   base::ScopedClosureRunner cancel_lifeline_fd;

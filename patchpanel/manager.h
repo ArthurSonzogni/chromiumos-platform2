@@ -291,9 +291,8 @@ class Manager : public ForwardingService {
   std::map<std::string, net_base::IPv4Address> dns_proxy_ipv4_addrs_;
   std::map<std::string, net_base::IPv6Address> dns_proxy_ipv6_addrs_;
 
-  // All rules currently created through patchpanel RedirectDns
-  // API, keyed by the host-side interface name of the ConnectedNamespace of the
-  // target dns-proxy instance to which the queries should be redirected.
+  // All rules currently created through patchpanel RedirectDns API, keyed by
+  // the file descriptor committed by the DBus client.
   std::map<int, DnsRedirectionRule> dns_redirection_rules_;
 };
 

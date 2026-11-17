@@ -86,8 +86,7 @@ base::ScopedFD FakeClient::RedirectDns(
     Client::DnsRedirectionRequestType type,
     const std::string& input_ifname,
     const std::string& proxy_address,
-    const std::vector<std::string>& nameservers,
-    const std::string& host_ifname) {
+    const std::vector<std::string>& nameservers) {
   return {};
 }
 

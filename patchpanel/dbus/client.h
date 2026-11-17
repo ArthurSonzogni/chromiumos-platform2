@@ -423,16 +423,13 @@ class BRILLO_EXPORT Client {
   // proxy. This should only be called by 'dns-proxy'. If successful, it returns
   // a ScopedFD. The rules lifetime is tied to the file descriptor. This returns
   // an invalid file descriptor upon failure.
-  // |input_ifname| must be the kInterfaceProperty value of a shill Device.
-  // If the shill Device uses interface multiplexing (Cellular), RedirectDns is
-  // implicitly configured with the primary multiplexed interface.
-  // TODO(b/273744897): Migrate ConnectNamespace to use a patchpanel Network id.
+  // |input_ifname| is the virtual guest interface where DNS traffic originates
+  // (required for kDefault and kArc; empty for kUser and kExcludeDestination).
   virtual base::ScopedFD RedirectDns(
       DnsRedirectionRequestType type,
       const std::string& input_ifname,
       const std::string& proxy_address,
-      const std::vector<std::string>& nameservers,
-      const std::string& host_ifname) = 0;
+      const std::vector<std::string>& nameservers) = 0;
 
   // Obtains a list of NetworkDevices currently managed by patchpanel.
   virtual std::vector<VirtualDevice> GetDevices() = 0;
