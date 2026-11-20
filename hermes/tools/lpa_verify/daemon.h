@@ -15,11 +15,13 @@
 
 #include <base/functional/callback.h>
 #include <base/memory/weak_ptr.h>
+#include <base/threading/thread.h>
 #include <base/time/time.h>
 #include <brillo/daemons/dbus_daemon.h>
 #include <google-lpa/lpa/card/euicc_card.h>
 #include <google-lpa/lpa/core/lpa.h>
 #include <google-lpa/lpa/smdx/smdp_client_factory.h>
+#include <google-lpa/lpa/util/looper.h>
 
 #include "hermes/euicc_event.h"
 #include "hermes/euicc_interface.h"
@@ -37,6 +39,8 @@ struct GlibBridge;
 }  // namespace glib_bridge
 
 namespace hermes::tools {
+
+class SimulatedSmdpFactory;
 
 // Tracks eUICC physical slots reported by ModemMbim/ModemQrtr during
 // Initialize(), mirroring hermes::Manager.
@@ -90,6 +94,7 @@ class LpaVerifyDaemon : public brillo::DBusDaemon, public ResultRecorder {
       lpa::smdp::SmdpClientFactory* smdp_factory,
       bool sgp22_v25_enabled);
   void TeardownCurrentPass();
+  void ResetAuxSimulator();
 
   void StartNextPass();
   void OnInitTimeout(uint64_t gen);
@@ -138,6 +143,19 @@ class LpaVerifyDaemon : public brillo::DBusDaemon, public ResultRecorder {
   void StepStressTeardownCycles(base::OnceClosure done);
   void RunTeardownCycle(int iter, base::TimeTicks t0, SharedClosure end_op);
 
+  // Protocol error-handling and parser checks (error_checks.cc).
+  void EnqueueErrorCheckSteps();
+  void StepInvalidActivationCode(base::OnceClosure done);
+  void StepErrorRealEuiccMalformedJson(base::OnceClosure done);
+  void StepErrorSmdpAndParsers(base::OnceClosure done);
+  void StepErrorBppAndCancel(base::OnceClosure done);
+  void StepErrorLpaToBrillo(base::OnceClosure done);
+  void RunErrorChecksOnWorker(
+      base::OnceCallback<std::vector<StepResult>()> work_fn,
+      base::OnceClosure done);
+  void OnWorkerErrorChecksComplete(base::OnceClosure done,
+                                   std::vector<StepResult> results);
+
   VerifierConfig config_;
   std::unique_ptr<glib_bridge::GlibBridge> glib_bridge_;
   hermes::Logger logger_;
@@ -148,6 +166,9 @@ class LpaVerifyDaemon : public brillo::DBusDaemon, public ResultRecorder {
   hermes::ModemManagerProxy* mm_proxy_raw_ = nullptr;
   std::unique_ptr<hermes::EuiccInterface> modem_;
   std::unique_ptr<lpa::core::Lpa> lpa_;
+  std::unique_ptr<lpa::util::Looper> aux_smdp_exe_;
+  std::unique_ptr<SimulatedSmdpFactory> aux_smdp_factory_;
+  std::unique_ptr<lpa::core::Lpa> aux_lpa_;
 
   std::vector<bool> pass_queue_;
   size_t pass_index_ = 0;
@@ -163,6 +184,8 @@ class LpaVerifyDaemon : public brillo::DBusDaemon, public ResultRecorder {
   std::vector<StepFn> steps_;
   size_t step_index_ = 0;
   std::vector<uint8_t> last_rat_bytes_;
+
+  std::unique_ptr<base::Thread> error_check_thread_;
 
   base::WeakPtrFactory<LpaVerifyDaemon> weak_factory_;
 };

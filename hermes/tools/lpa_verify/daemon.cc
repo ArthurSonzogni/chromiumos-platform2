@@ -32,6 +32,7 @@
 #include "hermes/hermes_common.h"
 #include "hermes/tools/lpa_verify/lpa_format.h"
 #include "hermes/tools/lpa_verify/report.h"
+#include "hermes/tools/lpa_verify/rsp_simulator.h"
 #if USE_QRTR
 #include "hermes/modem_qrtr.h"
 #include "hermes/socket_qrtr.h"
@@ -77,7 +78,7 @@ LpaVerifyDaemon::~LpaVerifyDaemon() = default;
 
 bool LpaVerifyDaemon::IsSupportedMode(const std::string& mode) {
   return mode == "init" || mode == "safe" || mode == "euicc" ||
-         mode == "stress";
+         mode == "stress" || mode == "error_checks";
 }
 
 int LpaVerifyDaemon::OnInit() {
@@ -130,6 +131,10 @@ void LpaVerifyDaemon::OnShutdown(int* exit_code) {
   // Invalidate weak pointers before tearing down members so brillo::Daemon's
   // post-OnShutdown message-loop drain drops any queued callbacks safely.
   weak_factory_.InvalidateWeakPtrs();
+  if (error_check_thread_) {
+    error_check_thread_->Stop();
+    error_check_thread_.reset();
+  }
   TeardownCurrentPass();
   smds_factory_.reset();
   smdp_factory_.reset();
@@ -175,6 +180,7 @@ void LpaVerifyDaemon::TeardownCurrentPass() {
   // callbacks from Pass 1 cannot leak into Pass 2 or touch cleared members.
   weak_factory_.InvalidateWeakPtrs();
   init_timeout_gen_++;
+  ResetAuxSimulator();
   if (lpa_) {
     lpa_.reset();
   }
@@ -183,6 +189,17 @@ void LpaVerifyDaemon::TeardownCurrentPass() {
   slot_tracker_.Clear();
   selected_slot_.reset();
   initial_slot_active_ = true;
+}
+
+void LpaVerifyDaemon::ResetAuxSimulator() {
+  // Stop auxiliary simulator executor before destroying aux_lpa_ and
+  // aux_smdp_factory_ so no in-flight SendHttps task holds dangling pointers.
+  if (aux_smdp_exe_) {
+    aux_smdp_exe_->Stop();
+  }
+  aux_lpa_.reset();
+  aux_smdp_factory_.reset();
+  aux_smdp_exe_.reset();
 }
 
 void LpaVerifyDaemon::StartNextPass() {
@@ -379,6 +396,7 @@ void LpaVerifyDaemon::OnSlotsReady(uint64_t gen, int64_t init_ms) {
 void LpaVerifyDaemon::EnqueueSafeSteps() {
   EnqueueEuiccCheckSteps();
   EnqueueStressSteps();
+  EnqueueErrorCheckSteps();
 }
 
 void LpaVerifyDaemon::BuildStepQueue() {
@@ -392,6 +410,9 @@ void LpaVerifyDaemon::BuildStepQueue() {
   } else if (m == "stress") {
     EnqueueInitEuiccSteps();
     EnqueueStressSteps();
+  } else if (m == "error_checks") {
+    EnqueueInitEuiccSteps();
+    EnqueueErrorCheckSteps();
   } else {
     RecordCheck("Config", false, 0, "valid --mode", m, "Unknown --mode value");
   }

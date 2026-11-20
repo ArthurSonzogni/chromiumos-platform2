@@ -138,6 +138,7 @@ executable("hermes") {
 if (use.test) {
   source_set("lpa_verify_common") {
     sources = [
+      "tools/lpa_verify/error_checks_sim.cc",
       "tools/lpa_verify/lpa_format.cc",
       "tools/lpa_verify/report.cc",
       "tools/lpa_verify/rsp_simulator.cc",
@@ -149,6 +150,7 @@ if (use.test) {
   executable("hermes_lpa_verify") {
     sources = [
       "tools/lpa_verify/daemon.cc",
+      "tools/lpa_verify/error_checks.cc",
       "tools/lpa_verify/euicc_checks.cc",
       "tools/lpa_verify/main.cc",
       "tools/lpa_verify/stress.cc",
@@ -173,6 +175,7 @@ if (use.test) {
       "apdu_test.cc",
       "lpa_util_test.cc",
       "smdp_test.cc",
+      "tools/lpa_verify/error_checks_test.cc",
       "tools/lpa_verify/lpa_format_test.cc",
       "tools/lpa_verify/rsp_simulator_test.cc",
     ]
