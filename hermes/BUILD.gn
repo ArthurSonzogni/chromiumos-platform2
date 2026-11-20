@@ -14,7 +14,10 @@ group("all") {
     ":libhermes",
   ]
   if (use.test) {
-    deps += [ ":hermes_test" ]
+    deps += [
+      ":hermes_test",
+      ":lpa_verify_common",
+    ]
   }
   if (use.fuzzer) {
     deps += [ ":hermes_modem_mbim_fuzzer" ]
@@ -133,6 +136,15 @@ executable("hermes") {
 }
 
 if (use.test) {
+  source_set("lpa_verify_common") {
+    sources = [
+      "tools/lpa_verify/lpa_format.cc",
+      "tools/lpa_verify/report.cc",
+    ]
+    configs += [ ":target_defaults" ]
+    deps = [ ":libhermes" ]
+  }
+
   pkg_config("test_config") {
     pkg_deps = [ "libchrome-test" ]
   }
@@ -142,6 +154,7 @@ if (use.test) {
       "apdu_test.cc",
       "lpa_util_test.cc",
       "smdp_test.cc",
+      "tools/lpa_verify/lpa_format_test.cc",
     ]
     if (use.qrtr) {
       sources += [ "modem_qrtr_test.cc" ]
@@ -157,6 +170,7 @@ if (use.test) {
     ]
     deps = [
       ":libhermes",
+      ":lpa_verify_common",
       "//common-mk/testrunner",
     ]
   }
