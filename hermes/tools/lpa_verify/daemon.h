@@ -189,6 +189,25 @@ class LpaVerifyDaemon : public brillo::DBusDaemon, public ResultRecorder {
   void StepResetTestProfiles(base::OnceClosure done);
   void StepVerifyNoTestingProfiles(base::OnceClosure done);
 
+  // Live SM-DP+/SM-DS profile download flows (profile_download.cc).
+  void EnqueueGetMetadataStep();
+  void EnqueueSmdsStep();
+  void EnqueueLifecycleSteps();
+  void EnqueueConfirmationCodeSteps();
+  void EnqueuePprSteps();
+  void StepGetProfileMetadata(base::OnceClosure done);
+  void StepGetPendingFromSmds(base::OnceClosure done);
+  void StepBadMatchingIdAbort(base::OnceClosure done);
+  void StepDuplicateInstallCheck(base::OnceClosure done);
+  void StepTestProfileInProd(base::OnceClosure done);
+  void StepDownloadProfile(const std::string& step_name,
+                           const std::string& cc,
+                           bool allow_policy_rules,
+                           base::OnceClosure done);
+  void StepConfirmationCodeSequence(base::OnceClosure done);
+  void StepPprAttemptWithoutConsent(base::OnceClosure done);
+  void StepPprRetryWithConsent(base::OnceClosure done);
+
   VerifierConfig config_;
   std::unique_ptr<glib_bridge::GlibBridge> glib_bridge_;
   hermes::Logger logger_;
@@ -218,6 +237,10 @@ class LpaVerifyDaemon : public brillo::DBusDaemon, public ResultRecorder {
   size_t step_index_ = 0;
   std::vector<uint8_t> last_rat_bytes_;
   std::string installed_iccid_;
+  uint32_t installed_ppr_rules_ = 0;
+  std::string lifecycle_orig_enabled_iccid_;
+  bool lifecycle_orig_blocks_disable_ = false;
+  bool ppr_rejected_without_consent_ = false;
 
   std::unique_ptr<base::Thread> error_check_thread_;
 

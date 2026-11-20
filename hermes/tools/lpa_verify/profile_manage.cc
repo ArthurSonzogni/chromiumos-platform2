@@ -877,6 +877,12 @@ void LpaVerifyDaemon::StepCleanupInstalledProfile(base::OnceClosure done) {
     std::move(done).Run();
     return;
   }
+  if (installed_ppr_rules_ & lpa::data::policy_rule::kDoNotDelete) {
+    RecordSkip("DeleteProfile", "installed profile has PPR2(doNotDelete): " +
+                                    FormatPprBits(installed_ppr_rules_));
+    std::move(done).Run();
+    return;
+  }
   RunDeleteProfile(installed_iccid_, std::move(done));
 }
 

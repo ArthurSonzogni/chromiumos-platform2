@@ -79,7 +79,9 @@ LpaVerifyDaemon::~LpaVerifyDaemon() = default;
 bool LpaVerifyDaemon::IsSupportedMode(const std::string& mode) {
   return mode == "init" || mode == "safe" || mode == "euicc" ||
          mode == "stress" || mode == "error_checks" || mode == "toggle" ||
-         mode == "reset_test_profiles" || mode == "delete";
+         mode == "get_metadata" || mode == "smds" || mode == "lifecycle" ||
+         mode == "confirmation_code" || mode == "ppr" ||
+         mode == "reset_test_profiles" || mode == "delete" || mode == "all";
 }
 
 int LpaVerifyDaemon::OnInit() {
@@ -117,11 +119,14 @@ int LpaVerifyDaemon::OnEventLoopStarted() {
   }
 
   if (config_.compare_modes) {
-    if (config_.mode == "delete" || config_.mode == "reset_test_profiles") {
+    if (config_.mode == "delete" || config_.mode == "reset_test_profiles" ||
+        config_.mode == "get_metadata" || config_.mode == "lifecycle" ||
+        config_.mode == "confirmation_code" || config_.mode == "ppr" ||
+        config_.mode == "all") {
       LOG(ERROR) << "--compare_modes=true is not supported with --mode="
                  << config_.mode
-                 << " because Pass 1 mutates/deletes target profiles before "
-                    "Pass 2.";
+                 << " because Pass 1 consumes/mutates single-use orders or "
+                    "target profiles before Pass 2.";
       return EX_USAGE;
     }
     pass_queue_ = {false, true};
@@ -234,6 +239,10 @@ void LpaVerifyDaemon::StartNextPass() {
   step_index_ = 0;
   last_rat_bytes_.clear();
   installed_iccid_.clear();
+  installed_ppr_rules_ = 0;
+  lifecycle_orig_enabled_iccid_.clear();
+  lifecycle_orig_blocks_disable_ = false;
+  ppr_rejected_without_consent_ = false;
 
   std::cout << "\n============================================================="
                "===================\n";
@@ -425,6 +434,45 @@ void LpaVerifyDaemon::BuildStepQueue() {
   } else if (m == "toggle") {
     EnqueueInitEuiccSteps();
     EnqueueToggleProfileSteps();
+  } else if (m == "get_metadata") {
+    if (config_.activation_code.empty()) {
+      RecordCheck("GetProfileFromActivationCode", false, 0,
+                  "non-empty --activation_code", "<empty>",
+                  "--activation_code is required");
+      return;
+    }
+    EnqueueInitEuiccSteps();
+    EnqueueGetMetadataStep();
+  } else if (m == "smds") {
+    EnqueueInitEuiccSteps();
+    EnqueueSmdsStep();
+  } else if (m == "lifecycle") {
+    if (config_.activation_code.empty()) {
+      RecordCheck("Lifecycle", false, 0, "non-empty --activation_code",
+                  "<empty>", "--activation_code is required");
+      return;
+    }
+    EnqueueInitEuiccSteps();
+    EnqueueLifecycleSteps();
+  } else if (m == "confirmation_code") {
+    if (config_.activation_code.empty() || config_.confirmation_code.empty()) {
+      RecordCheck("ConfirmationCode", false, 0,
+                  "non-empty --activation_code and --confirmation_code",
+                  "missing flag(s)",
+                  "Both --activation_code and --confirmation_code are "
+                  "required");
+      return;
+    }
+    EnqueueInitEuiccSteps();
+    EnqueueConfirmationCodeSteps();
+  } else if (m == "ppr") {
+    if (config_.activation_code.empty()) {
+      RecordCheck("PPR", false, 0, "non-empty --activation_code", "<empty>",
+                  "--activation_code is required for --mode=ppr");
+      return;
+    }
+    EnqueueInitEuiccSteps();
+    EnqueuePprSteps();
   } else if (m == "reset_test_profiles") {
     if (!config_.allow_destructive) {
       RecordCheck("ResetTestProfiles", false, 0, "--allow_destructive=true",
@@ -449,6 +497,24 @@ void LpaVerifyDaemon::BuildStepQueue() {
     }
     EnqueueInitEuiccSteps();
     EnqueueDeleteSingleIccidStep();
+  } else if (m == "all") {
+    if (config_.activation_code.empty()) {
+      RecordCheck("Config", false, 0,
+                  "non-empty --activation_code for --mode=all", "<empty>",
+                  "Use --mode=safe for non-destructive checks without an "
+                  "activation code, or pass --activation_code for --mode=all");
+      return;
+    }
+    // Omit EnqueueGetMetadataStep() ahead of EnqueueLifecycleSteps():
+    // Lpa::GetProfileFromActivationCode retains an authenticated SM-DP+
+    // transaction across logical-channel close, which would collide with
+    // DownloadProfile on the same activation code. Run --mode=get_metadata
+    // separately to verify standalone metadata fetch.
+    EnqueueSafeSteps();
+    EnqueueLifecycleSteps();
+    if (!config_.smds_ac.empty()) {
+      EnqueueSmdsStep();
+    }
   } else {
     RecordCheck("Config", false, 0, "valid --mode", m, "Unknown --mode value");
   }

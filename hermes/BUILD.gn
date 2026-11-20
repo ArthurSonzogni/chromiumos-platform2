@@ -153,6 +153,7 @@ if (use.test) {
       "tools/lpa_verify/error_checks.cc",
       "tools/lpa_verify/euicc_checks.cc",
       "tools/lpa_verify/main.cc",
+      "tools/lpa_verify/profile_download.cc",
       "tools/lpa_verify/profile_manage.cc",
       "tools/lpa_verify/stress.cc",
     ]
