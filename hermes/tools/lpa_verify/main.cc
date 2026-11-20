@@ -129,6 +129,9 @@ int main(int argc, char** argv) {
               "In --mode=euicc/safe, also execute Lpa::SendNotifications()");
   DEFINE_bool(allow_destructive, false,
               "Safety guard required to DeleteProfile or ResetMemory");
+  DEFINE_bool(allow_operational_delete, false,
+              "Explicit override required by --mode=delete to delete an "
+              "OPERATIONAL carrier profile");
   DEFINE_bool(cleanup_after_install, true,
               "Delete newly installed profile at end of lifecycle/"
               "confirmation_code/ppr (also requires --allow_destructive=true)");
@@ -187,6 +190,7 @@ int main(int argc, char** argv) {
   cfg.test_duplicate_install = FLAGS_test_duplicate_install;
   cfg.flush_notifications = FLAGS_flush_notifications;
   cfg.allow_destructive = FLAGS_allow_destructive;
+  cfg.allow_operational_delete = FLAGS_allow_operational_delete;
   cfg.cleanup_after_install = FLAGS_cleanup_after_install;
   cfg.allow_concurrent_hermes = FLAGS_allow_concurrent_hermes;
   cfg.init_timeout_sec = FLAGS_init_timeout_sec;

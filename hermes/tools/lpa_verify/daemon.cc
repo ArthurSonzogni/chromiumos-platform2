@@ -78,7 +78,8 @@ LpaVerifyDaemon::~LpaVerifyDaemon() = default;
 
 bool LpaVerifyDaemon::IsSupportedMode(const std::string& mode) {
   return mode == "init" || mode == "safe" || mode == "euicc" ||
-         mode == "stress" || mode == "error_checks";
+         mode == "stress" || mode == "error_checks" || mode == "toggle" ||
+         mode == "reset_test_profiles" || mode == "delete";
 }
 
 int LpaVerifyDaemon::OnInit() {
@@ -116,6 +117,13 @@ int LpaVerifyDaemon::OnEventLoopStarted() {
   }
 
   if (config_.compare_modes) {
+    if (config_.mode == "delete" || config_.mode == "reset_test_profiles") {
+      LOG(ERROR) << "--compare_modes=true is not supported with --mode="
+                 << config_.mode
+                 << " because Pass 1 mutates/deletes target profiles before "
+                    "Pass 2.";
+      return EX_USAGE;
+    }
     pass_queue_ = {false, true};
   } else {
     pass_queue_ = {config_.enable_sgp22_v25};
@@ -225,6 +233,7 @@ void LpaVerifyDaemon::StartNextPass() {
   steps_.clear();
   step_index_ = 0;
   last_rat_bytes_.clear();
+  installed_iccid_.clear();
 
   std::cout << "\n============================================================="
                "===================\n";
@@ -413,6 +422,33 @@ void LpaVerifyDaemon::BuildStepQueue() {
   } else if (m == "error_checks") {
     EnqueueInitEuiccSteps();
     EnqueueErrorCheckSteps();
+  } else if (m == "toggle") {
+    EnqueueInitEuiccSteps();
+    EnqueueToggleProfileSteps();
+  } else if (m == "reset_test_profiles") {
+    if (!config_.allow_destructive) {
+      RecordCheck("ResetTestProfiles", false, 0, "--allow_destructive=true",
+                  "--allow_destructive=false",
+                  "Safety guard: refusing ResetMemory without "
+                  "--allow_destructive=true");
+      return;
+    }
+    // Fetch EuiccInfo1 before forcing test_mode=true for reset (skip
+    // SetTestMode(config_.test_mode) so false doesn't disable a test profile
+    // right before ResetMemory).
+    steps_.push_back(base::BindOnce(&LpaVerifyDaemon::StepGetEuiccInfo1,
+                                    weak_factory_.GetWeakPtr()));
+    EnqueueResetTestProfilesSteps();
+  } else if (m == "delete") {
+    if (!config_.allow_destructive || config_.iccid.empty()) {
+      RecordCheck("DeleteProfile", false, 0,
+                  "--iccid=<ICCID> and --allow_destructive=true",
+                  "missing guard or iccid",
+                  "Both --iccid and --allow_destructive=true are required");
+      return;
+    }
+    EnqueueInitEuiccSteps();
+    EnqueueDeleteSingleIccidStep();
   } else {
     RecordCheck("Config", false, 0, "valid --mode", m, "Unknown --mode value");
   }

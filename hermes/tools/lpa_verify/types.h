@@ -38,6 +38,7 @@ struct VerifierConfig {
   bool test_duplicate_install = false;
   bool flush_notifications = false;
   bool allow_destructive = false;
+  bool allow_operational_delete = false;
   bool cleanup_after_install = true;
   bool allow_concurrent_hermes = false;
   int32_t init_timeout_sec = 45;

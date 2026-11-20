@@ -156,6 +156,39 @@ class LpaVerifyDaemon : public brillo::DBusDaemon, public ResultRecorder {
   void OnWorkerErrorChecksComplete(base::OnceClosure done,
                                    std::vector<StepResult> results);
 
+  // Installed profile management steps (profile_manage.cc).
+  enum class ProfileOpOutcome {
+    kFailed,
+    kMutatedUnverified,
+    kVerified,
+  };
+
+  void EnqueueToggleProfileSteps();
+  void EnqueueResetTestProfilesSteps();
+  void EnqueueDeleteSingleIccidStep();
+  void RunSetProfileEnabled(bool enable,
+                            const std::string& step_name,
+                            const std::string& iccid,
+                            base::OnceCallback<void(ProfileOpOutcome)> done,
+                            bool expect_auto_delete = false);
+  void RunDuplicateProfileStateGuard(bool enable,
+                                     const std::string& step_name,
+                                     const std::string& iccid,
+                                     base::OnceClosure done);
+  void RunDeleteProfile(const std::string& iccid, base::OnceClosure done);
+  void RunDeleteProfileAfterDisable(const std::string& iccid,
+                                    base::OnceClosure done);
+  void StepToggleExistingProfile(base::OnceClosure done);
+  void StepSetNicknameAndVerify(const std::string& nickname,
+                                base::OnceClosure done);
+  void StepEnableInstalledProfile(base::OnceClosure done);
+  void StepEnableAlreadyEnabled(base::OnceClosure done);
+  void StepDisableInstalledProfile(base::OnceClosure done);
+  void StepDisableAlreadyDisabled(base::OnceClosure done);
+  void StepCleanupInstalledProfile(base::OnceClosure done);
+  void StepResetTestProfiles(base::OnceClosure done);
+  void StepVerifyNoTestingProfiles(base::OnceClosure done);
+
   VerifierConfig config_;
   std::unique_ptr<glib_bridge::GlibBridge> glib_bridge_;
   hermes::Logger logger_;
@@ -184,6 +217,7 @@ class LpaVerifyDaemon : public brillo::DBusDaemon, public ResultRecorder {
   std::vector<StepFn> steps_;
   size_t step_index_ = 0;
   std::vector<uint8_t> last_rat_bytes_;
+  std::string installed_iccid_;
 
   std::unique_ptr<base::Thread> error_check_thread_;
 
