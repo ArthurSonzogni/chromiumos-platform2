@@ -140,6 +140,7 @@ if (use.test) {
     sources = [
       "tools/lpa_verify/lpa_format.cc",
       "tools/lpa_verify/report.cc",
+      "tools/lpa_verify/rsp_simulator.cc",
     ]
     configs += [ ":target_defaults" ]
     deps = [ ":libhermes" ]
@@ -173,6 +174,7 @@ if (use.test) {
       "lpa_util_test.cc",
       "smdp_test.cc",
       "tools/lpa_verify/lpa_format_test.cc",
+      "tools/lpa_verify/rsp_simulator_test.cc",
     ]
     if (use.qrtr) {
       sources += [ "modem_qrtr_test.cc" ]
