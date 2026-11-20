@@ -15,8 +15,8 @@ group("all") {
   ]
   if (use.test) {
     deps += [
+      ":hermes_lpa_verify",
       ":hermes_test",
-      ":lpa_verify_common",
     ]
   }
   if (use.fuzzer) {
@@ -121,10 +121,10 @@ static_library("libhermes") {
   configs += [ ":target_defaults" ]
   defines = [ "USE_QRTR=${use.qrtr}" ]
   defines += [ "USE_INTERNAL=${use.internal}" ]
+  public_deps = [ ":modemmanager_proxies" ]
   deps = [
     ":hermes-protos",
     ":hermes_adaptors",
-    ":modemmanager_proxies",
   ]
   pkg_deps = [ "libstructuredmetrics" ]
 }
@@ -143,6 +143,22 @@ if (use.test) {
     ]
     configs += [ ":target_defaults" ]
     deps = [ ":libhermes" ]
+  }
+
+  executable("hermes_lpa_verify") {
+    sources = [
+      "tools/lpa_verify/daemon.cc",
+      "tools/lpa_verify/main.cc",
+    ]
+    configs += [ ":target_defaults" ]
+    defines = [ "USE_QRTR=${use.qrtr}" ]
+
+    # Test/dev verification binary only — never install into production /usr/bin.
+    install_path = "/usr/local/bin"
+    deps = [
+      ":libhermes",
+      ":lpa_verify_common",
+    ]
   }
 
   pkg_config("test_config") {

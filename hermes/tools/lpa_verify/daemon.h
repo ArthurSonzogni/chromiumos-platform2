@@ -1,0 +1,146 @@
+// Copyright 2026 The ChromiumOS Authors
+// Use of this source code is governed by a BSD-style license that can be
+// found in the LICENSE file.
+
+#ifndef HERMES_TOOLS_LPA_VERIFY_DAEMON_H_
+#define HERMES_TOOLS_LPA_VERIFY_DAEMON_H_
+
+#include <cstddef>
+#include <cstdint>
+#include <map>
+#include <memory>
+#include <optional>
+#include <string>
+#include <vector>
+
+#include <base/functional/callback.h>
+#include <base/memory/weak_ptr.h>
+#include <base/time/time.h>
+#include <brillo/daemons/dbus_daemon.h>
+#include <google-lpa/lpa/card/euicc_card.h>
+#include <google-lpa/lpa/core/lpa.h>
+#include <google-lpa/lpa/smdx/smdp_client_factory.h>
+
+#include "hermes/euicc_event.h"
+#include "hermes/euicc_interface.h"
+#include "hermes/euicc_manager_interface.h"
+#include "hermes/euicc_slot_info.h"
+#include "hermes/executor.h"
+#include "hermes/logger.h"
+#include "hermes/modem_manager_proxy.h"
+#include "hermes/smdp.h"
+#include "hermes/smds.h"
+#include "hermes/tools/lpa_verify/types.h"
+
+namespace glib_bridge {
+struct GlibBridge;
+}  // namespace glib_bridge
+
+namespace hermes::tools {
+
+// Tracks eUICC physical slots reported by ModemMbim/ModemQrtr during
+// Initialize(), mirroring hermes::Manager.
+class SlotTracker : public hermes::EuiccManagerInterface {
+ public:
+  void OnEuiccUpdated(uint8_t physical_slot,
+                      hermes::EuiccSlotInfo slot_info) override;
+  void OnEuiccRemoved(uint8_t physical_slot) override;
+  void OnLogicalSlotUpdated(uint8_t physical_slot,
+                            std::optional<uint8_t> logical_slot) override;
+
+  void Clear() { slots_.clear(); }
+  const std::map<uint8_t, hermes::EuiccSlotInfo>& slots() const {
+    return slots_;
+  }
+
+ private:
+  std::map<uint8_t, hermes::EuiccSlotInfo> slots_;
+};
+
+// Standalone verification daemon that links directly against libhermes and
+// google-lpa identically to hermesd, running real-modem verification passes
+// across legacy and GSMA SGP.22 v2.5 modes.
+class LpaVerifyDaemon : public brillo::DBusDaemon, public ResultRecorder {
+ public:
+  explicit LpaVerifyDaemon(VerifierConfig config);
+  ~LpaVerifyDaemon() override;
+
+  static bool IsSupportedMode(const std::string& mode);
+
+  // ResultRecorder overrides:
+  void RecordCheck(const std::string& name,
+                   bool passed,
+                   int64_t elapsed_ms,
+                   const std::string& expected,
+                   const std::string& actual,
+                   const std::string& reason) override;
+  void RecordSkip(const std::string& name, const std::string& reason) override;
+
+ protected:
+  int OnInit() override;
+  int OnEventLoopStarted() override;
+  void OnShutdown(int* exit_code) override;
+
+ private:
+  using StepFn = base::OnceCallback<void(base::OnceClosure done)>;
+
+  std::string TlsCertsDir() const;
+  std::unique_ptr<lpa::core::Lpa> BuildLpaInstance(
+      lpa::card::EuiccCard* card,
+      lpa::smdp::SmdpClientFactory* smdp_factory,
+      bool sgp22_v25_enabled);
+  void TeardownCurrentPass();
+
+  void StartNextPass();
+  void OnInitTimeout(uint64_t gen);
+  void OnModemInitialized(uint64_t gen, int err);
+  void OnSlotsReady(uint64_t gen, int64_t init_ms);
+  void BuildStepQueue();
+  void RunNextStep();
+  void FinishCurrentPass();
+  void CompletePassTeardown();
+
+  // Runs |op_fn| bracketed by ProcessEuiccEvent(START) and
+  // ProcessEuiccEvent(END), guaranteeing ModemManager channel release even on
+  // failure.
+  void RunWithEuiccChannel(
+      const std::string& step_name,
+      hermes::EuiccOp op,
+      base::OnceCallback<void(SharedClosure finish_op)> op_fn,
+      base::OnceClosure done);
+
+  // Shared notification-flush step used by probe and profile flows.
+  void StepSendNotifications(const std::string& step_name,
+                             base::OnceClosure done);
+
+  VerifierConfig config_;
+  std::unique_ptr<glib_bridge::GlibBridge> glib_bridge_;
+  hermes::Logger logger_;
+  std::unique_ptr<hermes::Executor> executor_;
+  std::unique_ptr<hermes::SmdpFactory> smdp_factory_;
+  std::unique_ptr<hermes::SmdsFactory> smds_factory_;
+  SlotTracker slot_tracker_;
+  hermes::ModemManagerProxy* mm_proxy_raw_ = nullptr;
+  std::unique_ptr<hermes::EuiccInterface> modem_;
+  std::unique_ptr<lpa::core::Lpa> lpa_;
+
+  std::vector<bool> pass_queue_;
+  size_t pass_index_ = 0;
+  std::vector<PassSnapshot> completed_passes_;
+  PassSnapshot current_pass_;
+
+  uint64_t init_timeout_gen_ = 0;
+  base::TimeTicks init_start_;
+  std::optional<uint8_t> selected_slot_;
+  bool initial_slot_active_ = true;
+  bool all_passes_completed_ = false;
+
+  std::vector<StepFn> steps_;
+  size_t step_index_ = 0;
+
+  base::WeakPtrFactory<LpaVerifyDaemon> weak_factory_;
+};
+
+}  // namespace hermes::tools
+
+#endif  // HERMES_TOOLS_LPA_VERIFY_DAEMON_H_
