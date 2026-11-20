@@ -73,9 +73,9 @@ std::string FlagOrEnv(const std::string& flag_val, const char* env_name) {
 
 int main(int argc, char** argv) {
   DEFINE_string(
-      mode, "init",
-      "Test mode: init (standalone modem/slot discovery), safe (read-only "
-      "euicc+stress+error_checks), euicc, stress, error_checks, toggle, "
+      mode, "safe",
+      "Test mode: safe (default; read-only euicc+stress+error_checks), init "
+      "(standalone modem/slot discovery), euicc, stress, error_checks, toggle, "
       "get_metadata, smds, lifecycle, confirmation_code, ppr, "
       "reset_test_profiles, delete, all (requires --activation_code)");
   DEFINE_bool(enable_sgp22_v25, false,

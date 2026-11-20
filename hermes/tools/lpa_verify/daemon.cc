@@ -76,7 +76,8 @@ LpaVerifyDaemon::LpaVerifyDaemon(VerifierConfig config)
 LpaVerifyDaemon::~LpaVerifyDaemon() = default;
 
 bool LpaVerifyDaemon::IsSupportedMode(const std::string& mode) {
-  return mode == "init";
+  return mode == "init" || mode == "safe" || mode == "euicc" ||
+         mode == "stress";
 }
 
 int LpaVerifyDaemon::OnInit() {
@@ -206,6 +207,7 @@ void LpaVerifyDaemon::StartNextPass() {
           : hermes::kLegacyAdminProtocolVersion;
   steps_.clear();
   step_index_ = 0;
+  last_rat_bytes_.clear();
 
   std::cout << "\n============================================================="
                "===================\n";
@@ -374,12 +376,25 @@ void LpaVerifyDaemon::OnSlotsReady(uint64_t gen, int64_t init_ms) {
   RunNextStep();
 }
 
+void LpaVerifyDaemon::EnqueueSafeSteps() {
+  EnqueueEuiccCheckSteps();
+  EnqueueStressSteps();
+}
+
 void LpaVerifyDaemon::BuildStepQueue() {
   const std::string& m = config_.mode;
   if (m == "init") {
     return;
+  } else if (m == "safe") {
+    EnqueueSafeSteps();
+  } else if (m == "euicc") {
+    EnqueueEuiccCheckSteps();
+  } else if (m == "stress") {
+    EnqueueInitEuiccSteps();
+    EnqueueStressSteps();
+  } else {
+    RecordCheck("Config", false, 0, "valid --mode", m, "Unknown --mode value");
   }
-  RecordCheck("Config", false, 0, "valid --mode", m, "Unknown --mode value");
 }
 
 void LpaVerifyDaemon::RunNextStep() {

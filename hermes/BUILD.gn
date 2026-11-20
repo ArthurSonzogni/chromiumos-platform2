@@ -148,7 +148,9 @@ if (use.test) {
   executable("hermes_lpa_verify") {
     sources = [
       "tools/lpa_verify/daemon.cc",
+      "tools/lpa_verify/euicc_checks.cc",
       "tools/lpa_verify/main.cc",
+      "tools/lpa_verify/stress.cc",
     ]
     configs += [ ":target_defaults" ]
     defines = [ "USE_QRTR=${use.qrtr}" ]

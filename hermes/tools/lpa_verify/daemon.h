@@ -109,9 +109,34 @@ class LpaVerifyDaemon : public brillo::DBusDaemon, public ResultRecorder {
       base::OnceCallback<void(SharedClosure finish_op)> op_fn,
       base::OnceClosure done);
 
-  // Shared notification-flush step used by probe and profile flows.
+  // Shared notification-flush step used by eUICC and profile flows.
   void StepSendNotifications(const std::string& step_name,
                              base::OnceClosure done);
+
+  // Enqueues all non-destructive checks safe on production eSIMs.
+  void EnqueueSafeSteps();
+
+  // eUICC & modem inspection steps (euicc_checks.cc).
+  void EnqueueInitEuiccSteps();
+  void EnqueueEuiccCheckSteps();
+  void StepGetEid(base::OnceClosure done);
+  void StepGetEuiccInfo1(base::OnceClosure done);
+  void StepGetEuiccInformation(base::OnceClosure done);
+  void StepConfiguredAddresses(base::OnceClosure done);
+  void StepDeviceCapabilities(base::OnceClosure done);
+  void StepSetTestMode(bool enabled,
+                       const std::string& step_name,
+                       base::OnceClosure done);
+  void StepGetInstalledProfiles(base::OnceClosure done);
+  void StepGetRat(base::OnceClosure done);
+  void StepListNotifications(base::OnceClosure done);
+
+  // Concurrency and lifecycle stress steps (stress.cc).
+  void EnqueueStressSteps();
+  void StepStressConcurrentQueue(base::OnceClosure done);
+  void StepStressCallbackReentrancy(base::OnceClosure done);
+  void StepStressTeardownCycles(base::OnceClosure done);
+  void RunTeardownCycle(int iter, base::TimeTicks t0, SharedClosure end_op);
 
   VerifierConfig config_;
   std::unique_ptr<glib_bridge::GlibBridge> glib_bridge_;
@@ -137,6 +162,7 @@ class LpaVerifyDaemon : public brillo::DBusDaemon, public ResultRecorder {
 
   std::vector<StepFn> steps_;
   size_t step_index_ = 0;
+  std::vector<uint8_t> last_rat_bytes_;
 
   base::WeakPtrFactory<LpaVerifyDaemon> weak_factory_;
 };
