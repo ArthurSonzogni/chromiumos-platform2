@@ -8,5 +8,3 @@ include chromiumos/owners:v1:/security/OWNERS.cryptohome
 
 # Other team owners
 apronin@chromium.org
-dlunev@chromium.org
-zuan@chromium.org
