@@ -140,7 +140,9 @@ void GuestIPv6Service::StartForwarding(
     forward_record_[ifname_uplink].hop_limit = *hop_limit;
   }
 
-  if (!datapath_->MaskInterfaceFlags(ifname_uplink, IFF_ALLMULTI)) {
+  // The uplink may be in the middle of being brought up: only change
+  // IFF_ALLMULTI so that a concurrent IFF_UP change is not undone.
+  if (!datapath_->MaskInterfaceFlagsAtomic(ifname_uplink, IFF_ALLMULTI)) {
     LOG(WARNING) << upstream_shill_device.logging_tag << " " << __func__ << ": "
                  << pair << ", Failed to setup all multicast mode";
   }

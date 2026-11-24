@@ -100,7 +100,7 @@ TEST_F(GuestIPv6ServiceTest, SingleUpstreamSingleDownstream) {
   auto up1_dev = MakeFakeShillDevice("up1", 1);
   EXPECT_CALL(system_, IfNametoindex("up1")).WillOnce(Return(1));
   EXPECT_CALL(system_, IfNametoindex("down1")).WillOnce(Return(101));
-  EXPECT_CALL(datapath_, MaskInterfaceFlags("up1", IFF_ALLMULTI, 0))
+  EXPECT_CALL(datapath_, MaskInterfaceFlagsAtomic("up1", IFF_ALLMULTI, 0))
       .WillOnce(Return(true));
   EXPECT_CALL(datapath_, MaskInterfaceFlags("down1", IFF_ALLMULTI, 0))
       .WillOnce(Return(true));
@@ -119,7 +119,7 @@ TEST_F(GuestIPv6ServiceTest, SingleUpstreamSingleDownstream) {
 
   EXPECT_CALL(system_, IfNametoindex("up1")).WillOnce(Return(1));
   EXPECT_CALL(system_, IfNametoindex("down1")).WillOnce(Return(101));
-  EXPECT_CALL(datapath_, MaskInterfaceFlags("up1", IFF_ALLMULTI, 0))
+  EXPECT_CALL(datapath_, MaskInterfaceFlagsAtomic("up1", IFF_ALLMULTI, 0))
       .WillOnce(Return(true));
   EXPECT_CALL(datapath_, MaskInterfaceFlags("down1", IFF_ALLMULTI, 0))
       .WillOnce(Return(true));
@@ -282,7 +282,7 @@ TEST_F(GuestIPv6ServiceTest, ARCSleepMode) {
   ON_CALL(system_, IfNametoindex("up1")).WillByDefault(Return(1));
   ON_CALL(system_, IfNametoindex("down1")).WillByDefault(Return(101));
   ON_CALL(system_, IfIndextoname(101)).WillByDefault(Return("down1"));
-  EXPECT_CALL(datapath_, MaskInterfaceFlags("up1", IFF_ALLMULTI, 0))
+  EXPECT_CALL(datapath_, MaskInterfaceFlagsAtomic("up1", IFF_ALLMULTI, 0))
       .WillOnce(Return(true));
   EXPECT_CALL(datapath_, MaskInterfaceFlags("down1", IFF_ALLMULTI, 0))
       .WillOnce(Return(true));
