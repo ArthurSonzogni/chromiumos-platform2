@@ -691,7 +691,13 @@ class CrosConfigBaseImpl:
             return key
         # Otherwise use the image-name. There are very few cases of having an
         # image-name without also having a coreboot image
-        return config.GetProperty("/firmware", "image-name")
+        key = config.GetProperty("/firmware", "image-name")
+        if key:
+            return key
+        # Fall back to the model name when neither coreboot nor image-name is
+        # present (e.g., publicly replicated configs where private AP firmware
+        # fields are omitted).
+        return config.GetName()
 
     def _GetFirmwareFilter(self):
         """Get the name of firmware build targets to filter on
@@ -826,7 +832,10 @@ class CrosConfigBaseImpl:
             # key instead of coreboot name to allow devices which share the same
             # coreboot to use different ISH firmware target.
             if "ish" in components:
-                key = device.GetProperty("/firmware-signing", "signature-id")
+                key = (
+                    device.GetProperty("/firmware-signing", "signature-id")
+                    or device.GetName()
+                )
             else:
                 key = self.GetFirmwareGroupingName(device)
 

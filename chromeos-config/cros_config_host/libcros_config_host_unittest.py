@@ -11,6 +11,7 @@ from __future__ import print_function
 import collections
 import contextlib
 import io
+import json
 import os
 import shutil
 import sys
@@ -297,6 +298,79 @@ class CrosConfigHostTest(unittest.TestCase):
         self.assertEqual(result, expected)
         del os.environ["FW_NAME"]
 
+    def testFirmwareBuildCombinationsPublicFallback(self):
+        """Test model name fallback when coreboot/image-name/sig-id absent."""
+        public_cfg = {
+            "chromeos": {
+                "configs": [
+                    {
+                        "name": "brox",
+                        "firmware": {"build-targets": {"zephyr-ec": "brox"}},
+                    },
+                    {
+                        "name": "brox_ec_ish",
+                        "firmware": {
+                            "build-targets": {
+                                "ish": "brox-ish",
+                                "zephyr-ec": "brox-ish-ec",
+                            }
+                        },
+                    },
+                ]
+            }
+        }
+        with tempfile.NamedTemporaryFile(mode="w", suffix=".json") as f:
+            json.dump(public_cfg, f)
+            f.flush()
+            cfg = CrosConfig(f.name)
+            self.assertEqual(
+                cfg.GetFirmwareBuildCombinations(["zephyr-ec"]),
+                collections.OrderedDict(
+                    [("brox", ["brox"]), ("brox_ec_ish", ["brox-ish-ec"])]
+                ),
+            )
+            self.assertEqual(
+                cfg.GetFirmwareBuildCombinations(["ish"]),
+                collections.OrderedDict(
+                    [("brox", [None]), ("brox_ec_ish", ["brox-ish"])]
+                ),
+            )
+
+        shared_coreboot_cfg = {
+            "chromeos": {
+                "configs": [
+                    {
+                        "name": "model_a",
+                        "firmware": {
+                            "build-targets": {
+                                "coreboot": "shared_cb",
+                                "ish": "ish_a",
+                            }
+                        },
+                    },
+                    {
+                        "name": "model_b",
+                        "firmware": {
+                            "build-targets": {
+                                "coreboot": "shared_cb",
+                                "ish": "ish_b",
+                            }
+                        },
+                    },
+                ]
+            }
+        }
+        with tempfile.NamedTemporaryFile(mode="w", suffix=".json") as f:
+            json.dump(shared_coreboot_cfg, f)
+            f.flush()
+            cfg = CrosConfig(f.name)
+            self.assertEqual(
+                cfg.GetFirmwareBuildCombinations(["ish"]),
+                collections.OrderedDict(
+                    [("model_a", ["ish_a"]), ("model_b", ["ish_b"])]
+                ),
+            )
+
     def testFirmwareBuildTargetConfigs(self):
         """Test querying build-target configs for firmware."""
         config = CrosConfig(self.filepath)
@@ -507,7 +581,6 @@ class CrosConfigHostTest(unittest.TestCase):
 
     def testGetTouchFirmwareFilesCollision(self):
         """Verify a warning is logged on symlink collisions."""
-        from unittest import mock
         from cros_config_host import cros_config_host
 
         mock_config = mock.MagicMock()
@@ -551,7 +624,6 @@ class CrosConfigHostTest(unittest.TestCase):
         This happens when models claim the same symlink and dest but
         different sources.
         """
-        from unittest import mock
         from cros_config_host import cros_config_host
 
         mock_config = mock.MagicMock()
