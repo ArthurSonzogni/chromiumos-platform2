@@ -7,6 +7,8 @@
 #include <arpa/inet.h>
 #include <fcntl.h>
 #include <linux/if_tun.h>
+#include <linux/netlink.h>
+#include <linux/rtnetlink.h>
 #include <linux/sockios.h>
 #include <net/if_arp.h>
 #include <netinet/in.h>
@@ -15,11 +17,13 @@
 #include <sys/socket.h>
 
 #include <iostream>
+#include <memory>
 #include <optional>
 #include <set>
 #include <string>
 #include <string_view>
 #include <utility>
+#include <vector>
 
 #include <base/check.h>
 #include <base/files/file_util.h>
@@ -31,7 +35,10 @@
 #include <base/strings/string_util.h>
 #include <base/strings/stringprintf.h>
 #include <brillo/userdb_utils.h>
+#include <chromeos/net-base/byte_utils.h>
 #include <chromeos/net-base/mac_address.h>
+#include <chromeos/net-base/rtnl_message.h>
+#include <chromeos/net-base/socket.h>
 
 #include "patchpanel/adb_proxy.h"
 #include "patchpanel/address_manager.h"
@@ -1426,6 +1433,96 @@ bool Datapath::MaskInterfaceFlags(std::string_view ifname,
   if (system_->Ioctl(sock.get(), SIOCSIFFLAGS, &ifr) < 0) {
     PLOG(WARNING) << "ioctl() failed to set flag 0x" << std::hex << on
                   << " unset flag 0x" << std::hex << off << " on " << ifname;
+    return false;
+  }
+  return true;
+}
+
+bool Datapath::MaskInterfaceFlagsAtomic(std::string_view ifname,
+                                        uint16_t on,
+                                        uint16_t off) {
+  if (ifname.empty() || ifname.size() >= IFNAMSIZ ||
+      ifname.find('\0') != std::string_view::npos) {
+    LOG(WARNING) << "Invalid interface name: " << ifname;
+    return false;
+  }
+
+  std::unique_ptr<net_base::Socket> sock =
+      system_->CreateNetlink(NETLINK_ROUTE, /*netlink_groups_mask=*/0);
+  if (!sock) {
+    LOG(ERROR) << "Failed to create rtnetlink socket";
+    return false;
+  }
+
+  constexpr uint32_t kSeq = 1;
+  // Send RTM_NEWLINK with an explicit ifi_change mask so that the kernel only
+  // changes the requested bits while holding rtnl_lock. The SIOCGIFFLAGS +
+  // SIOCSIFFLAGS sequence of MaskInterfaceFlags() races with concurrent flag
+  // changes such as IFF_UP in __dev_open(): SIOCGIFFLAGS does not acquire
+  // rtnl_lock, and SIOCSIFFLAGS then writes back a stale flags word.
+  const uint32_t flags =
+      static_cast<uint32_t>(on) & ~static_cast<uint32_t>(off);
+  const uint32_t change =
+      static_cast<uint32_t>(on) | static_cast<uint32_t>(off);
+
+  net_base::RTNLMessage msg(net_base::RTNLMessage::kTypeLink,
+                            net_base::RTNLMessage::kModeAdd,
+                            NLM_F_REQUEST | NLM_F_ACK, kSeq, /*pid=*/0,
+                            /*interface_index=*/0, AF_UNSPEC);
+  msg.set_link_status(
+      net_base::RTNLMessage::LinkStatus(ARPHRD_VOID, flags, change));
+  msg.SetAttribute(IFLA_IFNAME,
+                   net_base::byte_utils::StringToCStringBytes(ifname));
+
+  const std::vector<uint8_t> encoded = msg.Encode();
+  if (encoded.empty()) {
+    LOG(ERROR) << "Failed to encode RTM_NEWLINK message for " << ifname;
+    return false;
+  }
+
+  const std::optional<size_t> sent = sock->Send(encoded, /*flags=*/0);
+  if (!sent.has_value()) {
+    PLOG(ERROR) << "Failed to send RTM_NEWLINK for " << ifname;
+    return false;
+  }
+  if (*sent != encoded.size()) {
+    // send() did not fail, so errno is not set.
+    LOG(ERROR) << "Partial send of RTM_NEWLINK for " << ifname << ": " << *sent
+               << " of " << encoded.size() << " bytes";
+    return false;
+  }
+
+  std::vector<uint8_t> reply;
+  if (!sock->RecvMessage(&reply)) {
+    PLOG(ERROR) << "Failed to receive RTM_NEWLINK ack for " << ifname;
+    return false;
+  }
+
+  if (reply.size() < NLMSG_LENGTH(sizeof(nlmsgerr))) {
+    LOG(ERROR) << "Short RTM_NEWLINK reply (" << reply.size() << " bytes) on "
+               << ifname;
+    return false;
+  }
+
+  nlmsghdr hdr;
+  memcpy(&hdr, reply.data(), sizeof(hdr));
+  if (hdr.nlmsg_type != NLMSG_ERROR || hdr.nlmsg_seq != kSeq ||
+      hdr.nlmsg_len < NLMSG_LENGTH(sizeof(nlmsgerr)) ||
+      hdr.nlmsg_len > reply.size()) {
+    LOG(ERROR) << "Unexpected RTM_NEWLINK reply (type=" << hdr.nlmsg_type
+               << ", seq=" << hdr.nlmsg_seq << ", len=" << hdr.nlmsg_len
+               << ") on " << ifname;
+    return false;
+  }
+
+  nlmsgerr err;
+  memcpy(&err, reply.data() + NLMSG_HDRLEN, sizeof(err));
+  if (err.error != 0) {
+    // The kernel reports a failed request as a negative errno value in the
+    // ack. No syscall failed here, so errno is not set: do not use PLOG.
+    LOG(ERROR) << "RTM_NEWLINK failed to set flag 0x" << std::hex << on
+               << " unset flag 0x" << std::hex << off << " on " << ifname
+               << std::dec << ": error " << err.error;
     return false;
   }
   return true;

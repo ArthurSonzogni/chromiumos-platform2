@@ -341,11 +341,19 @@ class Datapath {
   // traffic marking previously configured with StartDownstreamNetwork.
   virtual void StopDownstreamNetwork(const DownstreamNetworkInfo& info);
 
-  // Methods supporting IPv6 configuration for ARC.
   virtual bool MaskInterfaceFlags(std::string_view ifname,
                                   uint16_t on,
                                   uint16_t off = 0);
+  // Sets the interface flags in |on| and clears the flags in |off| on |ifname|
+  // with a single RTM_NEWLINK request. Unlike MaskInterfaceFlags(), which
+  // writes back all the flags it read earlier, this leaves all other flags
+  // (such as IFF_UP) untouched even if they change concurrently. Returns true
+  // once acknowledged by the kernel.
+  virtual bool MaskInterfaceFlagsAtomic(std::string_view ifname,
+                                        uint16_t on,
+                                        uint16_t off = 0);
 
+  // Methods supporting IPv6 configuration for ARC.
   virtual bool AddIPv6HostRoute(
       std::string_view ifname,
       const net_base::IPv6CIDR& ipv6_cidr,

@@ -120,6 +120,9 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
   datapath.StopVpnRouting(shill_device);
   datapath.MaskInterfaceFlags(ifname, provider.ConsumeIntegral<uint16_t>(),
                               provider.ConsumeIntegral<uint16_t>());
+  datapath.MaskInterfaceFlagsAtomic(ifname,
+                                    provider.ConsumeIntegral<uint16_t>(),
+                                    provider.ConsumeIntegral<uint16_t>());
   datapath.AddIPv6HostRoute(ifname, ipv6_cidr);
   datapath.RemoveIPv6HostRoute(ipv6_cidr);
   datapath.AddIPv6Address(ifname, ipv6_addr_str);

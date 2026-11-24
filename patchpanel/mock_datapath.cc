@@ -23,6 +23,7 @@ MockDatapath::MockDatapath(MinijailedProcessRunner* process_runner,
   ON_CALL(*this, AddToBridge).WillByDefault(Return(true));
   ON_CALL(*this, ConnectVethPair).WillByDefault(Return(true));
   ON_CALL(*this, MaskInterfaceFlags).WillByDefault(Return(true));
+  ON_CALL(*this, MaskInterfaceFlagsAtomic).WillByDefault(Return(true));
   ON_CALL(*this, AddIPv4RouteToTable).WillByDefault(Return(true));
   ON_CALL(*this, AddIPv4Route).WillByDefault(Return(true));
   ON_CALL(*this, SetRouteLocalnet).WillByDefault(Return(true));

@@ -94,6 +94,10 @@ class MockDatapath : public Datapath {
               (std::string_view ifname, uint16_t on, uint16_t off),
               (override));
   MOCK_METHOD(bool,
+              MaskInterfaceFlagsAtomic,
+              (std::string_view ifname, uint16_t on, uint16_t off),
+              (override));
+  MOCK_METHOD(bool,
               AddIPv4RouteToTable,
               (std::string_view ifname,
                const net_base::IPv4CIDR& ipv4_cidr,

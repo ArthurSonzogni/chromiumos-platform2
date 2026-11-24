@@ -4,11 +4,16 @@
 
 #include "patchpanel/datapath.h"
 
+#include <errno.h>
 #include <linux/if_tun.h>
+#include <linux/netlink.h>
+#include <linux/rtnetlink.h>
 #include <linux/sockios.h>
 #include <net/if.h>
+#include <string.h>
 #include <sys/ioctl.h>
 
+#include <cstdint>
 #include <memory>
 #include <optional>
 #include <string>
@@ -20,6 +25,8 @@
 #include <base/functional/callback_helpers.h>
 #include <base/strings/string_util.h>
 #include <chromeos/net-base/mac_address.h>
+#include <chromeos/net-base/mock_socket.h>
+#include <chromeos/net-base/rtnl_message.h>
 #include <dbus/object_path.h>
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
@@ -101,6 +108,31 @@ void Verify_ip_netns_attach(MockProcessRunner& runner,
 void Verify_ip_netns_delete(MockProcessRunner& runner,
                             const std::string& netns_name) {
   EXPECT_CALL(runner, ip_netns_delete(StrEq(netns_name), _));
+}
+
+std::vector<uint8_t> MakeNlmsgReply(uint16_t type, uint32_t seq, int error) {
+  std::vector<uint8_t> buf(NLMSG_LENGTH(sizeof(nlmsgerr)), 0);
+  nlmsghdr hdr = {};
+  hdr.nlmsg_len = static_cast<uint32_t>(buf.size());
+  hdr.nlmsg_type = type;
+  hdr.nlmsg_seq = seq;
+  nlmsgerr err = {};
+  err.error = error;
+  memcpy(buf.data(), &hdr, sizeof(hdr));
+  memcpy(buf.data() + NLMSG_HDRLEN, &err, sizeof(err));
+  return buf;
+}
+
+std::vector<uint8_t> MakeNlmsgErrorReply(uint32_t seq, int error) {
+  return MakeNlmsgReply(NLMSG_ERROR, seq, error);
+}
+
+// Overwrites nlmsg_len in the netlink header at the start of |buf|.
+void SetNlmsgLen(std::vector<uint8_t>* buf, uint32_t len) {
+  nlmsghdr hdr;
+  memcpy(&hdr, buf->data(), sizeof(hdr));
+  hdr.nlmsg_len = len;
+  memcpy(buf->data(), &hdr, sizeof(hdr));
 }
 
 }  // namespace
@@ -1145,6 +1177,181 @@ TEST_F(DatapathTest, MaskInterfaceFlags) {
   EXPECT_TRUE(result);
   std::vector<ioctl_req_t> expected = {SIOCGIFFLAGS, SIOCSIFFLAGS};
   EXPECT_EQ(system_.ioctl_reqs, expected);
+}
+
+TEST_F(DatapathTest, MaskInterfaceFlagsAtomic) {
+  auto socket = std::make_unique<net_base::MockSocket>();
+  std::vector<uint8_t> sent_bytes;
+  EXPECT_CALL(*socket, Send(_, 0))
+      .WillOnce([&sent_bytes](base::span<const uint8_t> buf, int) {
+        sent_bytes.assign(buf.begin(), buf.end());
+        return buf.size();
+      });
+  EXPECT_CALL(*socket, RecvMessage(_))
+      .WillOnce([](std::vector<uint8_t>* message) {
+        *message = MakeNlmsgErrorReply(/*seq=*/1, /*error=*/0);
+        return true;
+      });
+  EXPECT_CALL(system_, CreateNetlink(NETLINK_ROUTE, 0, std::optional<int>()))
+      .WillOnce(Return(std::move(socket)));
+
+  EXPECT_TRUE(datapath_->MaskInterfaceFlagsAtomic("foo0", IFF_ALLMULTI));
+  EXPECT_TRUE(system_.ioctl_reqs.empty());
+
+  auto decoded = net_base::RTNLMessage::Decode(sent_bytes);
+  ASSERT_NE(decoded, nullptr);
+  EXPECT_EQ(decoded->type(), net_base::RTNLMessage::kTypeLink);
+  EXPECT_EQ(decoded->mode(), net_base::RTNLMessage::kModeAdd);
+  EXPECT_EQ(decoded->flags(), NLM_F_REQUEST | NLM_F_ACK);
+  EXPECT_EQ(decoded->flags() & NLM_F_CREATE, 0);
+  // The request must carry the sequence number the ack is matched against.
+  EXPECT_EQ(decoded->seq(), 1u);
+  EXPECT_EQ(decoded->interface_index(), 0);
+  EXPECT_EQ(decoded->family(), AF_UNSPEC);
+  EXPECT_EQ(decoded->GetIflaIfname(), "foo0");
+  EXPECT_EQ(decoded->link_status().flags,
+            static_cast<unsigned int>(IFF_ALLMULTI));
+  EXPECT_EQ(decoded->link_status().change,
+            static_cast<unsigned int>(IFF_ALLMULTI));
+  EXPECT_EQ(decoded->link_status().change & IFF_UP, 0u);
+}
+
+TEST_F(DatapathTest, MaskInterfaceFlagsAtomic_OnAndOff) {
+  auto socket = std::make_unique<net_base::MockSocket>();
+  std::vector<uint8_t> sent_bytes;
+  EXPECT_CALL(*socket, Send(_, 0))
+      .WillOnce([&sent_bytes](base::span<const uint8_t> buf, int) {
+        sent_bytes.assign(buf.begin(), buf.end());
+        return buf.size();
+      });
+  EXPECT_CALL(*socket, RecvMessage(_))
+      .WillOnce([](std::vector<uint8_t>* message) {
+        *message = MakeNlmsgErrorReply(/*seq=*/1, /*error=*/0);
+        return true;
+      });
+  EXPECT_CALL(system_, CreateNetlink(NETLINK_ROUTE, 0, std::optional<int>()))
+      .WillOnce(Return(std::move(socket)));
+
+  EXPECT_TRUE(datapath_->MaskInterfaceFlagsAtomic(
+      "eth0", IFF_ALLMULTI | IFF_DEBUG, IFF_DEBUG | IFF_PROMISC));
+
+  auto decoded = net_base::RTNLMessage::Decode(sent_bytes);
+  ASSERT_NE(decoded, nullptr);
+  EXPECT_EQ(decoded->GetIflaIfname(), "eth0");
+  EXPECT_EQ(decoded->link_status().flags,
+            static_cast<unsigned int>(IFF_ALLMULTI));
+  EXPECT_EQ(decoded->link_status().change,
+            static_cast<unsigned int>(IFF_ALLMULTI | IFF_DEBUG | IFF_PROMISC));
+}
+
+TEST_F(DatapathTest, MaskInterfaceFlagsAtomic_KernelError) {
+  auto socket = std::make_unique<net_base::MockSocket>();
+  EXPECT_CALL(*socket, Send(_, 0))
+      .WillOnce([](base::span<const uint8_t> buf, int) { return buf.size(); });
+  EXPECT_CALL(*socket, RecvMessage(_))
+      .WillOnce([](std::vector<uint8_t>* message) {
+        *message = MakeNlmsgErrorReply(/*seq=*/1, -ENODEV);
+        return true;
+      });
+  EXPECT_CALL(system_, CreateNetlink(NETLINK_ROUTE, 0, std::optional<int>()))
+      .WillOnce(Return(std::move(socket)));
+
+  EXPECT_FALSE(datapath_->MaskInterfaceFlagsAtomic("eth0", IFF_ALLMULTI));
+}
+
+TEST_F(DatapathTest, MaskInterfaceFlagsAtomic_InvalidIfnameAndSocketErrors) {
+  EXPECT_CALL(system_, CreateNetlink).Times(0);
+  EXPECT_FALSE(datapath_->MaskInterfaceFlagsAtomic("", IFF_ALLMULTI));
+  EXPECT_FALSE(datapath_->MaskInterfaceFlagsAtomic(std::string(IFNAMSIZ, 'x'),
+                                                   IFF_ALLMULTI));
+  EXPECT_FALSE(datapath_->MaskInterfaceFlagsAtomic(
+      std::string_view("eth\0000", 5), IFF_ALLMULTI));
+  Mock::VerifyAndClearExpectations(&system_);
+
+  EXPECT_CALL(system_, CreateNetlink(NETLINK_ROUTE, 0, std::optional<int>()))
+      .WillOnce(Return(nullptr));
+  EXPECT_FALSE(datapath_->MaskInterfaceFlagsAtomic("eth0", IFF_ALLMULTI));
+
+  {
+    auto socket = std::make_unique<net_base::MockSocket>();
+    EXPECT_CALL(*socket, Send(_, 0)).WillOnce(Return(std::nullopt));
+    EXPECT_CALL(system_, CreateNetlink(NETLINK_ROUTE, 0, std::optional<int>()))
+        .WillOnce(Return(std::move(socket)));
+    EXPECT_FALSE(datapath_->MaskInterfaceFlagsAtomic("eth0", IFF_ALLMULTI));
+  }
+
+  // A partial send fails without waiting for a reply.
+  {
+    auto socket = std::make_unique<net_base::MockSocket>();
+    EXPECT_CALL(*socket, Send(_, 0))
+        .WillOnce(
+            [](base::span<const uint8_t> buf, int) { return buf.size() - 1; });
+    EXPECT_CALL(*socket, RecvMessage(_)).Times(0);
+    EXPECT_CALL(system_, CreateNetlink(NETLINK_ROUTE, 0, std::optional<int>()))
+        .WillOnce(Return(std::move(socket)));
+    EXPECT_FALSE(datapath_->MaskInterfaceFlagsAtomic("eth0", IFF_ALLMULTI));
+  }
+
+  {
+    auto socket = std::make_unique<net_base::MockSocket>();
+    EXPECT_CALL(*socket, Send(_, 0))
+        .WillOnce(
+            [](base::span<const uint8_t> buf, int) { return buf.size(); });
+    EXPECT_CALL(*socket, RecvMessage(_)).WillOnce(Return(false));
+    EXPECT_CALL(system_, CreateNetlink(NETLINK_ROUTE, 0, std::optional<int>()))
+        .WillOnce(Return(std::move(socket)));
+    EXPECT_FALSE(datapath_->MaskInterfaceFlagsAtomic("eth0", IFF_ALLMULTI));
+  }
+
+  {
+    auto socket = std::make_unique<net_base::MockSocket>();
+    EXPECT_CALL(*socket, Send(_, 0))
+        .WillOnce(
+            [](base::span<const uint8_t> buf, int) { return buf.size(); });
+    EXPECT_CALL(*socket, RecvMessage(_))
+        .WillOnce([](std::vector<uint8_t>* message) {
+          *message = {1, 2, 3};
+          return true;
+        });
+    EXPECT_CALL(system_, CreateNetlink(NETLINK_ROUTE, 0, std::optional<int>()))
+        .WillOnce(Return(std::move(socket)));
+    EXPECT_FALSE(datapath_->MaskInterfaceFlagsAtomic("eth0", IFF_ALLMULTI));
+  }
+}
+
+TEST_F(DatapathTest, MaskInterfaceFlagsAtomic_UnexpectedReplyHeader) {
+  // Every reply below reports success (error 0) and has the size of a full
+  // ack, so it is only rejected because of its header.
+  std::vector<uint8_t> short_len = MakeNlmsgErrorReply(/*seq=*/1, /*error=*/0);
+  SetNlmsgLen(&short_len, static_cast<uint32_t>(NLMSG_HDRLEN));
+  std::vector<uint8_t> long_len = MakeNlmsgErrorReply(/*seq=*/1, /*error=*/0);
+  SetNlmsgLen(&long_len, static_cast<uint32_t>(long_len.size() + 1));
+
+  const std::vector<std::pair<std::string, std::vector<uint8_t>>> test_cases = {
+      {"not an NLMSG_ERROR message",
+       MakeNlmsgReply(NLMSG_DONE, /*seq=*/1, /*error=*/0)},
+      {"ack for another sequence number",
+       MakeNlmsgErrorReply(/*seq=*/2, /*error=*/0)},
+      {"nlmsg_len shorter than an ack", short_len},
+      {"nlmsg_len longer than the reply", long_len},
+  };
+
+  for (const auto& test_case : test_cases) {
+    SCOPED_TRACE(test_case.first);
+    const std::vector<uint8_t>& reply = test_case.second;
+    auto socket = std::make_unique<net_base::MockSocket>();
+    EXPECT_CALL(*socket, Send(_, 0))
+        .WillOnce(
+            [](base::span<const uint8_t> buf, int) { return buf.size(); });
+    EXPECT_CALL(*socket, RecvMessage(_))
+        .WillOnce([&reply](std::vector<uint8_t>* message) {
+          *message = reply;
+          return true;
+        });
+    EXPECT_CALL(system_, CreateNetlink(NETLINK_ROUTE, 0, std::optional<int>()))
+        .WillOnce(Return(std::move(socket)));
+    EXPECT_FALSE(datapath_->MaskInterfaceFlagsAtomic("eth0", IFF_ALLMULTI));
+  }
 }
 
 TEST_F(DatapathTest, AddIPv6HostRoute) {
