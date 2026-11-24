@@ -11,11 +11,13 @@
 #include <sys/types.h>
 
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 
 #include <base/files/file_path.h>
 #include <base/files/scoped_file.h>
+#include <chromeos/net-base/socket.h>
 
 namespace patchpanel {
 
@@ -94,6 +96,13 @@ class System {
   virtual int Ioctl(int fd, ioctl_req_t request, struct in6_rtmsg* route);
 
   virtual int SocketPair(int domain, int type, int protocol, int sv[2]);
+
+  // Creates and binds a netlink socket for |netlink_family| subscribed to
+  // |netlink_groups_mask|. Returns nullptr on failure.
+  virtual std::unique_ptr<net_base::Socket> CreateNetlink(
+      int netlink_family,
+      uint32_t netlink_groups_mask,
+      std::optional<int> receive_buffer_size = std::nullopt);
 
   virtual pid_t WaitPid(pid_t pid, int* wstatus, int options = 0);
 

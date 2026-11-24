@@ -4,6 +4,8 @@
 
 #include "patchpanel/system.h"
 
+#include <linux/netlink.h>
+
 #include <base/logging.h>
 #include <gtest/gtest.h>
 
@@ -34,6 +36,13 @@ TEST(SystemTest, SysNetPath) {
   EXPECT_EQ(system.SysNetPath(System::SysNet::kIPv4RouteLocalnet, ""), "");
   EXPECT_EQ(system.SysNetPath(System::SysNet::kIPv6AcceptRA, ""), "");
   EXPECT_EQ(system.SysNetPath(System::SysNet::kIPv6HopLimit, ""), "");
+}
+
+TEST(SystemTest, CreateNetlink) {
+  System system;
+  auto sock = system.CreateNetlink(NETLINK_ROUTE, 0);
+  ASSERT_NE(sock, nullptr);
+  EXPECT_GE(sock->Get(), 0);
 }
 
 }  // namespace

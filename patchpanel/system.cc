@@ -12,6 +12,7 @@
 #include <unistd.h>
 
 #include <memory>
+#include <optional>
 #include <utility>
 
 #include <base/files/file_path.h>
@@ -23,6 +24,7 @@
 #include <base/strings/string_util.h>
 #include <base/strings/stringprintf.h>
 #include <brillo/file_utils.h>
+#include <chromeos/net-base/socket.h>
 
 #include "patchpanel/bpf/constants.h"
 
@@ -130,6 +132,14 @@ int System::Ioctl(int fd, ioctl_req_t request, struct in6_rtmsg* route) {
 
 int System::SocketPair(int domain, int type, int protocol, int sv[2]) {
   return socketpair(domain, type, protocol, sv);
+}
+
+std::unique_ptr<net_base::Socket> System::CreateNetlink(
+    int netlink_family,
+    uint32_t netlink_groups_mask,
+    std::optional<int> receive_buffer_size) {
+  return net_base::SocketFactory().CreateNetlink(
+      netlink_family, netlink_groups_mask, receive_buffer_size);
 }
 
 pid_t System::WaitPid(pid_t pid, int* wstatus, int options) {

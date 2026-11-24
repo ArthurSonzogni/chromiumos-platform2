@@ -5,7 +5,12 @@
 #ifndef PATCHPANEL_NOOP_SYSTEM_H_
 #define PATCHPANEL_NOOP_SYSTEM_H_
 
+#include <stdint.h>
+
 #include <memory>
+#include <optional>
+
+#include <chromeos/net-base/socket.h>
 
 #include "patchpanel/system.h"
 
@@ -39,6 +44,13 @@ class NoopSystem : public System {
   }
   int Ioctl(int fd, ioctl_req_t request, struct in6_rtmsg* route) override {
     return 0;
+  }
+
+  std::unique_ptr<net_base::Socket> CreateNetlink(
+      int netlink_family,
+      uint32_t netlink_groups_mask,
+      std::optional<int> receive_buffer_size = std::nullopt) override {
+    return nullptr;
   }
 
   std::unique_ptr<ScopedNS> EnterNetworkNS(pid_t pid) override {

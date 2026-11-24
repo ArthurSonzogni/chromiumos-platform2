@@ -9,6 +9,8 @@
 #include <linux/if_tun.h>
 #include <linux/sockios.h>
 
+#include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -16,6 +18,7 @@
 
 #include <base/files/file_path.h>
 #include <base/files/scoped_file.h>
+#include <chromeos/net-base/socket.h>
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
@@ -93,6 +96,10 @@ class MockSystem : public NoopSystem {
   }
 
   MOCK_METHOD(int, SocketPair, (int, int, int, int[2]), (override));
+  MOCK_METHOD(std::unique_ptr<net_base::Socket>,
+              CreateNetlink,
+              (int, uint32_t, std::optional<int>),
+              (override));
   MOCK_METHOD(bool,
               SysNetSet,
               (SysNet, std::string_view, std::string_view),
