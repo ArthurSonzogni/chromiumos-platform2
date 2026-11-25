@@ -27,11 +27,20 @@ class OobeConfig {
 
   ~OobeConfig();
 
+  // Checks if encrypted rollback data exists and has not yet been decrypted to
+  // the restore directory in encrypted stateful.
+  static bool ShouldRestoreRollbackData(
+      const FileHandler& file_handler = FileHandler());
+
   // Saves the rollback data into an encrypted file. Returns true on success.
   bool EncryptedRollbackSave(bool run_tpm_encryption = false) const;
 
   // Restores the rollback data from an encrypted file. Returns true on success.
   bool EncryptedRollbackRestore() const;
+
+  // Eagerly decrypts preserved rollback data to encrypted stateful if needed.
+  // Returns true if no restore is needed or if decryption succeeds.
+  bool EncryptedRollbackRestoreIfNeeded() const;
 
   // Sets a network config which is used instead of requesting network
   // configuration via mojo from Chrome.

@@ -103,7 +103,7 @@ bool FileHandler::ReadDecryptedRollbackData(
 
 bool FileHandler::WriteDecryptedRollbackData(
     const std::string& decrypted_rollback_data) const {
-  return base::WriteFile(
+  return base::ImportantFileWriter::WriteFileAtomically(
       GetFullPath(kDataRestorePath).Append(kDecryptedRollbackDataFileName),
       decrypted_rollback_data);
 }

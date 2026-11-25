@@ -61,9 +61,7 @@ bool LoadOobeConfigRollback::GetOobeConfigJson(string* config) {
   // Restore path is created by tmpfiles config.
   CHECK(file_handler_.HasRestorePath());
 
-  if ((file_handler_.HasOpensslEncryptedRollbackData() ||
-       file_handler_.HasTpmEncryptedRollbackData()) &&
-      !file_handler_.HasDecryptedRollbackData()) {
+  if (OobeConfig::ShouldRestoreRollbackData(file_handler_)) {
     LOG(INFO) << "Decrypting rollback data.";
 
     bool restore_result = oobe_config_->EncryptedRollbackRestore();

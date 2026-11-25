@@ -2,6 +2,8 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
+#include <memory>
+
 #include <base/command_line.h>
 #include <base/files/file_path.h>
 #include <base/files/file_util.h>
@@ -9,6 +11,8 @@
 #include <brillo/daemons/dbus_daemon.h>
 #include <brillo/syslog_logging.h>
 #include <dbus/oobe_config/dbus-constants.h>
+#include <libhwsec/factory/factory_impl.h>
+#include <libhwsec/frontend/oobe_config/frontend.h>
 
 #include "oobe_config/flex_oobe_config.h"
 #include "oobe_config/oobe_config.h"
@@ -77,6 +81,16 @@ int main(int argc, char* argv[]) {
     // TODO(b/343978266): Consider emitting a metric here for failures.
     LOG(ERROR) << "Failed to move Flex OOBE config to the encrypted stateful "
                   "partition";
+  }
+  if (oobe_config::OobeConfig::ShouldRestoreRollbackData()) {
+    hwsec::FactoryImpl hwsec_factory(hwsec::ThreadingMode::kCurrentThread);
+    std::unique_ptr<const hwsec::OobeConfigFrontend> hwsec_oobe_config =
+        hwsec_factory.GetOobeConfigFrontend();
+    oobe_config::OobeConfig oobe_config(hwsec_oobe_config.get());
+    if (!oobe_config.EncryptedRollbackRestoreIfNeeded()) {
+      LOG(ERROR) << "Failed to eagerly decrypt rollback data to the encrypted "
+                    "stateful partition";
+    }
   }
   return oobe_config::RunDaemon();
 }
