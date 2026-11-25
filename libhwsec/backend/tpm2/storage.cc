@@ -12,9 +12,9 @@
 #include <absl/container/flat_hash_set.h>
 #include <base/strings/stringprintf.h>
 #include <libhwsec-foundation/status/status_chain_macros.h>
-#include <tpm_manager/proto_bindings/tpm_manager.pb.h>
 #include <tpm_manager-client/tpm_manager/dbus-constants.h>
 #include <tpm_manager-client/tpm_manager/dbus-proxies.h>
+#include <tpm_manager/proto_bindings/tpm_manager.pb.h>
 
 #include "libhwsec/error/tpm_manager_error.h"
 #include "libhwsec/error/tpm_nvram_error.h"
@@ -95,6 +95,11 @@ constexpr Attributes kPlatformFwmpDenyAttributes =
 constexpr Attributes kInstallAttributesRequireAttributes =
     (1ULL << tpm_manager::NVRAM_PERSISTENT_WRITE_LOCK);
 
+// Install attributes must be created under the owner hierarchy, not the
+// platform hierarchy.
+constexpr Attributes kInstallAttributesDenyAttributes =
+    (1ULL << tpm_manager::NVRAM_PLATFORM_CREATE);
+
 constexpr Attributes kInstallAttributesInitAttributes =
     (1ULL << tpm_manager::NVRAM_PERSISTENT_WRITE_LOCK);
 
@@ -153,6 +158,7 @@ StatusOr<SpaceInfo> GetSpaceInfo(Space space) {
           .preparable_if_not_writable = true,
           .init_attributes = kInstallAttributesInitAttributes,
           .require_attributes = kInstallAttributesRequireAttributes,
+          .deny_attributes = kInstallAttributesDenyAttributes,
           .owner_dependency = tpm_manager::kTpmOwnerDependency_Nvram,
       };
     case Space::kBootlockbox:
@@ -315,6 +321,14 @@ StatusOr<StorageTpm2::ReadyState> StorageTpm2::IsReadyInternal(Space space) {
                                   space_exists
                                       ? TPMRetryAction::kNoRetry
                                       : TPMRetryAction::kSpaceNotFound);
+    }
+
+    if (space_exists &&
+        detail_info.attributes[tpm_manager::NVRAM_PLATFORM_CREATE]) {
+      // Spaces created under the platform hierarchy cannot be undefined with
+      // TPM_RH_OWNER in OS mode.
+      return MakeStatus<TPMError>("Platform-created space cannot be prepared",
+                                  TPMRetryAction::kNoRetry);
     }
 
     if (!has_owner_pass) {

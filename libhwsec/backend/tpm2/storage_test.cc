@@ -8,11 +8,12 @@
 
 #include <gtest/gtest.h>
 #include <libhwsec-foundation/error/testing_helper.h>
-#include <tpm_manager/proto_bindings/tpm_manager.pb.h>
 #include <tpm_manager-client-test/tpm_manager/dbus-proxy-mocks.h>
+#include <tpm_manager/proto_bindings/tpm_manager.pb.h>
 #include <trunks/mock_tpm_utility.h>
 
 #include "libhwsec/backend/tpm2/backend_test_base.h"
+#include "libhwsec/error/tpm_retry_action.h"
 
 using hwsec_foundation::error::testing::IsOk;
 using hwsec_foundation::error::testing::IsOkAndHolds;
@@ -134,6 +135,84 @@ TEST_F(BackendStorageTpm2Test, IsReadyNotAvailable) {
 
   EXPECT_THAT(backend_->GetStorageTpm2().IsReady(Space::kInstallAttributes),
               NotOk());
+}
+
+TEST_F(BackendStorageTpm2Test,
+       IsReadyInstallAttributesPlatformCreateNoOwnerPass) {
+  tpm_manager::ListSpacesReply list_reply;
+  list_reply.set_result(NvramResult::NVRAM_RESULT_SUCCESS);
+  list_reply.add_index_list(kInstallAttributesIndex);
+  EXPECT_CALL(proxy_->GetMockTpmNvramProxy(), ListSpaces(_, _, _, _))
+      .WillOnce(DoAll(SetArgPointee<1>(list_reply), Return(true)));
+
+  tpm_manager::GetSpaceInfoReply info_reply;
+  info_reply.set_result(NvramResult::NVRAM_RESULT_SUCCESS);
+  info_reply.set_size(10);
+  info_reply.set_is_read_locked(false);
+  info_reply.set_is_write_locked(true);
+  info_reply.add_attributes(NvramSpaceAttribute::NVRAM_PERSISTENT_WRITE_LOCK);
+  info_reply.add_attributes(NvramSpaceAttribute::NVRAM_PLATFORM_CREATE);
+  EXPECT_CALL(proxy_->GetMockTpmNvramProxy(), GetSpaceInfo(_, _, _, _))
+      .WillOnce(DoAll(SetArgPointee<1>(info_reply), Return(true)));
+
+  tpm_manager::GetTpmNonsensitiveStatusReply status_reply;
+  status_reply.set_status(TpmManagerStatus::STATUS_SUCCESS);
+  status_reply.set_is_enabled(true);
+  status_reply.set_is_owned(true);
+  status_reply.set_is_owner_password_present(false);
+  EXPECT_CALL(proxy_->GetMockTpmManagerProxy(),
+              GetTpmNonsensitiveStatus(_, _, _, _))
+      .WillOnce(DoAll(SetArgPointee<1>(status_reply), Return(true)));
+
+  auto result = backend_->GetStorageTpm2().IsReady(Space::kInstallAttributes);
+  ASSERT_NOT_OK(result);
+  EXPECT_EQ(result.err_status()->ToTPMRetryAction(), TPMRetryAction::kNoRetry);
+}
+
+TEST_F(BackendStorageTpm2Test,
+       IsReadyInstallAttributesPlatformCreateWithOwnerPass) {
+  tpm_manager::ListSpacesReply list_reply;
+  list_reply.set_result(NvramResult::NVRAM_RESULT_SUCCESS);
+  list_reply.add_index_list(kInstallAttributesIndex);
+  EXPECT_CALL(proxy_->GetMockTpmNvramProxy(), ListSpaces(_, _, _, _))
+      .WillRepeatedly(DoAll(SetArgPointee<1>(list_reply), Return(true)));
+
+  tpm_manager::GetSpaceInfoReply info_reply;
+  info_reply.set_result(NvramResult::NVRAM_RESULT_SUCCESS);
+  info_reply.set_size(10);
+  info_reply.set_is_read_locked(false);
+  info_reply.set_is_write_locked(false);
+  info_reply.add_attributes(NvramSpaceAttribute::NVRAM_PERSISTENT_WRITE_LOCK);
+  info_reply.add_attributes(NvramSpaceAttribute::NVRAM_PLATFORM_CREATE);
+  EXPECT_CALL(proxy_->GetMockTpmNvramProxy(), GetSpaceInfo(_, _, _, _))
+      .WillRepeatedly(DoAll(SetArgPointee<1>(info_reply), Return(true)));
+
+  tpm_manager::GetTpmNonsensitiveStatusReply status_reply;
+  status_reply.set_status(TpmManagerStatus::STATUS_SUCCESS);
+  status_reply.set_is_enabled(true);
+  status_reply.set_is_owned(true);
+  status_reply.set_is_owner_password_present(true);
+  EXPECT_CALL(proxy_->GetMockTpmManagerProxy(),
+              GetTpmNonsensitiveStatus(_, _, _, _))
+      .WillRepeatedly(DoAll(SetArgPointee<1>(status_reply), Return(true)));
+
+  EXPECT_CALL(proxy_->GetMockTpmNvramProxy(), DestroySpace(_, _, _, _))
+      .Times(0);
+  EXPECT_CALL(proxy_->GetMockTpmNvramProxy(), ReadSpace(_, _, _, _)).Times(0);
+
+  auto result = backend_->GetStorageTpm2().IsReady(Space::kInstallAttributes);
+  ASSERT_NOT_OK(result);
+  EXPECT_EQ(result.err_status()->ToTPMRetryAction(), TPMRetryAction::kNoRetry);
+
+  auto prepare_result =
+      backend_->GetStorageTpm2().Prepare(Space::kInstallAttributes, 32);
+  ASSERT_NOT_OK(prepare_result);
+  EXPECT_EQ(prepare_result->ToTPMRetryAction(), TPMRetryAction::kNoRetry);
+
+  auto load_result = backend_->GetStorageTpm2().Load(Space::kInstallAttributes);
+  ASSERT_NOT_OK(load_result);
+  EXPECT_EQ(load_result.err_status()->ToTPMRetryAction(),
+            TPMRetryAction::kNoRetry);
 }
 
 TEST_F(BackendStorageTpm2Test, Prepare) {

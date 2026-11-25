@@ -232,8 +232,37 @@ bool Tpm2SystemKeyLoader::GenerateForPreservation(
 }
 
 bool Tpm2SystemKeyLoader::CheckLockbox(bool* valid) {
+  *valid = false;
+
   // Lockbox is valid only once the TPM is owned.
-  return tpm_->IsOwned(valid);
+  bool owned = false;
+  if (!tpm_->IsOwned(&owned)) {
+    return false;
+  }
+  if (!owned) {
+    return true;
+  }
+
+  NvramSpace* lockbox_space = tpm_->GetLockboxSpace();
+  if (!lockbox_space->is_valid()) {
+    return true;
+  }
+
+  uint32_t attributes = 0;
+  if (!lockbox_space->GetAttributes(&attributes)) {
+    LOG(ERROR) << "Failed to get lockbox NVRAM space attributes.";
+    return false;
+  }
+
+  // Install-attributes lockbox must be created under the owner hierarchy, not
+  // the platform hierarchy.
+  if (attributes & TPMA_NV_PLATFORMCREATE) {
+    LOG(ERROR) << "Lockbox NVRAM space has TPMA_NV_PLATFORMCREATE set.";
+    return true;
+  }
+
+  *valid = true;
+  return true;
 }
 
 bool Tpm2SystemKeyLoader::UsingLockboxKey() {

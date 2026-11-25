@@ -53,6 +53,8 @@ brillo::SecureBlob kWrappedKeyNeedsFinalization = {
 const uint32_t kEncStatefulAttributesTpm2 =
     TPMA_NV_AUTHWRITE | TPMA_NV_AUTHREAD | TPMA_NV_WRITEDEFINE |
     TPMA_NV_READ_STCLEAR | TPMA_NV_WRITTEN;
+const uint32_t kLockboxAttributesTpm2 = TPMA_NV_AUTHWRITE | TPMA_NV_AUTHREAD |
+                                        TPMA_NV_WRITEDEFINE | TPMA_NV_WRITTEN;
 
 #endif  // USE_TPM_DYNAMIC
 
@@ -468,6 +470,36 @@ TEST_F(EncryptionKeyTest, TpmExistingSpaceValid) {
   ExpectFinalized(false);
   EXPECT_EQ(SystemKeyStatus::kNVRAMEncstateful, key_->system_key_status());
   CheckSpace(kEncStatefulIndex, kEncStatefulAttributesTpm2, kEncStatefulSize);
+}
+
+TEST_F(EncryptionKeyTest, LockboxValid) {
+  SetOwned();
+  brillo::SecureBlob contents(kLockboxSizeV2, 0x42);
+  SetupSpace(kLockboxIndex, kLockboxAttributesTpm2, false, contents);
+
+  ExpectLockboxValid(true);
+}
+
+TEST_F(EncryptionKeyTest, LockboxUnowned) {
+  brillo::SecureBlob contents(kLockboxSizeV2, 0x42);
+  SetupSpace(kLockboxIndex, kLockboxAttributesTpm2, false, contents);
+
+  ExpectLockboxValid(false);
+}
+
+TEST_F(EncryptionKeyTest, LockboxAbsent) {
+  SetOwned();
+
+  ExpectLockboxValid(false);
+}
+
+TEST_F(EncryptionKeyTest, LockboxPlatformCreateRejected) {
+  SetOwned();
+  brillo::SecureBlob contents(kLockboxSizeV2, 0x42);
+  SetupSpace(kLockboxIndex, kLockboxAttributesTpm2 | TPMA_NV_PLATFORMCREATE,
+             false, contents);
+
+  ExpectLockboxValid(false);
 }
 
 #endif  // USE_TPM_DYNAMIC

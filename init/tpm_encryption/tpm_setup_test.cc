@@ -9,9 +9,13 @@
 
 #include "init/tpm_encryption/tpm_setup.h"
 
+#include <memory>
+
 #include <base/files/file_path.h>
+#include <brillo/secure_blob.h>
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
+#include <libcrossystem/crossystem.h>
 #include <libhwsec-foundation/tlcl_wrapper/fake_tlcl_wrapper.h>
 #include <libstorage/platform/fake_platform.h>
 
@@ -64,5 +68,43 @@ TEST_F(TpmSystemKeyTest, MigrateTpmOwnerShipPresent) {
       stateful_mount_.Append("unencrypted/tpm_manager/tpm_owned")));
   EXPECT_FALSE(platform_->FileExists(stateful_mount_.Append(".tpm_owned")));
 }
+
+#if USE_TPM2 && !USE_TPM_DYNAMIC
+
+TEST_F(TpmSystemKeyTest, ExportLockboxValid) {
+  ASSERT_TRUE(platform_->GetCrosssystem()->VbSetSystemPropertyString(
+      crossystem::Crossystem::kMainFirmwareType, "normal"));
+  ASSERT_TRUE(platform_->CreateDirectory(rootdir_.Append("tmp")));
+  tlcl_->SetOwned({0x5e, 0xc2, 0xe7});
+
+  auto* space = tlcl_->GetSpace(kLockboxIndex);
+  space->attributes = TPMA_NV_AUTHWRITE | TPMA_NV_AUTHREAD |
+                      TPMA_NV_WRITEDEFINE | TPMA_NV_WRITTEN;
+  space->contents = brillo::SecureBlob(kLockboxSizeV2, 0x42);
+
+  EXPECT_TRUE(tpm_system_key_->Export());
+  brillo::SecureBlob exported;
+  EXPECT_TRUE(platform_->ReadFileToSecureBlob(
+      rootdir_.Append("tmp/lockbox.nvram"), &exported));
+  EXPECT_EQ(exported, space->contents);
+}
+
+TEST_F(TpmSystemKeyTest, ExportLockboxPlatformCreateRejected) {
+  ASSERT_TRUE(platform_->GetCrosssystem()->VbSetSystemPropertyString(
+      crossystem::Crossystem::kMainFirmwareType, "normal"));
+  ASSERT_TRUE(platform_->CreateDirectory(rootdir_.Append("tmp")));
+  tlcl_->SetOwned({0x5e, 0xc2, 0xe7});
+
+  auto* space = tlcl_->GetSpace(kLockboxIndex);
+  space->attributes = TPMA_NV_AUTHWRITE | TPMA_NV_AUTHREAD |
+                      TPMA_NV_WRITEDEFINE | TPMA_NV_WRITTEN |
+                      TPMA_NV_PLATFORMCREATE;
+  space->contents = brillo::SecureBlob(kLockboxSizeV2, 0x42);
+
+  EXPECT_TRUE(tpm_system_key_->Export());
+  EXPECT_FALSE(platform_->FileExists(rootdir_.Append("tmp/lockbox.nvram")));
+}
+
+#endif  // USE_TPM2 && !USE_TPM_DYNAMIC
 
 }  // namespace encryption
