@@ -8,6 +8,7 @@
 #include <base/files/file_path.h>
 #include <base/logging.h>
 #include <libstorage/platform/platform.h>
+#include <policy/device_policy_impl.h>
 
 namespace cryptohome {
 
@@ -18,6 +19,15 @@ namespace cryptohome {
                                 const base::FilePath& nvram_path,
                                 const base::FilePath& lockbox_path,
                                 const base::FilePath& cache_path);
+
+// Same as CacheLockbox(), but uses |device_policy| instead of a
+// default-constructed DevicePolicyImpl during restore.
+[[nodiscard]] bool CacheLockboxForTesting(
+    libstorage::Platform* platform,
+    const base::FilePath& nvram_path,
+    const base::FilePath& lockbox_path,
+    const base::FilePath& cache_path,
+    policy::DevicePolicyImpl& device_policy);
 
 }  // namespace cryptohome
 

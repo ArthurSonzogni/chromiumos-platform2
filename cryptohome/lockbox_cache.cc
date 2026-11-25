@@ -160,18 +160,19 @@ bool RestoreIfVerificationPasses(const base::FilePath& lockbox_path,
     return false;
   }
 
-  // Indicate that we restored the install attributes.
+  // Persist the restore indicator and lockbox file on a best-effort basis.
+  // Verification against TPM NVRAM has already succeeded, so failures writing
+  // to attacker-writable stateful storage (e.g., EISDIR onto a planted
+  // directory) must not prevent publishing the verified tmpfs cache.
   if (!platform.WriteFileAtomic(base::FilePath(kRestoredInstallAttributesFile),
                                 lockbox_data, kPersistentFilePermissions)) {
     LOG(ERROR) << "Failed to write install attributes indicator";
-    return false;
   }
 
   // Restore the install attributes file.
   if (!platform.WriteFileAtomic(lockbox_path, lockbox_data,
                                 kPersistentFilePermissions)) {
-    LOG(ERROR) << "Failed to write cache file";
-    return false;
+    LOG(ERROR) << "Failed to write restored lockbox file";
   }
 
   return true;
@@ -226,10 +227,10 @@ bool RestoreEnterpriseInstallAttributes(
 bool RestoreInstallAttributes(const base::FilePath& lockbox_path,
                               libstorage::Platform& platform,
                               LockboxContents& lockbox,
-                              brillo::Blob& lockbox_data) {
+                              brillo::Blob& lockbox_data,
+                              policy::DevicePolicyImpl& device_policy) {
   MetricsLibrary metrics;
 
-  policy::DevicePolicyImpl device_policy;
   bool policy_loaded = device_policy.LoadPolicy(/*delete_invalid_files=*/false);
   if (device_policy.get_number_of_policy_files() == 0 || !policy_loaded) {
     LOG(ERROR) << "No valid device policy.";
@@ -259,12 +260,11 @@ bool RestoreInstallAttributes(const base::FilePath& lockbox_path,
   return false;
 }
 
-}  // namespace
-
-bool CacheLockbox(libstorage::Platform* platform,
-                  const base::FilePath& nvram_path,
-                  const base::FilePath& lockbox_path,
-                  const base::FilePath& cache_path) {
+bool CacheLockboxImpl(libstorage::Platform* platform,
+                      const base::FilePath& nvram_path,
+                      const base::FilePath& lockbox_path,
+                      const base::FilePath& cache_path,
+                      policy::DevicePolicyImpl& device_policy) {
   brillo::SecureBlob nvram;
   if (!platform->ReadFileToSecureBlob(nvram_path, &nvram)) {
     LOG(INFO) << "Failed to read NVRAM contents from " << nvram_path.value();
@@ -284,7 +284,7 @@ bool CacheLockbox(libstorage::Platform* platform,
   if (!platform->ReadFile(lockbox_path, &lockbox_data)) {
     LOG(INFO) << "Failed to read lockbox data from " << lockbox_path.value();
     if (!RestoreInstallAttributes(lockbox_path, *platform, *lockbox,
-                                  lockbox_data)) {
+                                  lockbox_data, device_policy)) {
       return false;
     }
   }
@@ -292,7 +292,7 @@ bool CacheLockbox(libstorage::Platform* platform,
       LockboxContents::VerificationResult::kValid) {
     LOG(ERROR) << "Lockbox did not verify!";
     if (!RestoreInstallAttributes(lockbox_path, *platform, *lockbox,
-                                  lockbox_data)) {
+                                  lockbox_data, device_policy)) {
       return false;
     }
   }
@@ -305,6 +305,26 @@ bool CacheLockbox(libstorage::Platform* platform,
   }
 
   return true;
+}
+
+}  // namespace
+
+bool CacheLockbox(libstorage::Platform* platform,
+                  const base::FilePath& nvram_path,
+                  const base::FilePath& lockbox_path,
+                  const base::FilePath& cache_path) {
+  policy::DevicePolicyImpl device_policy;
+  return CacheLockboxImpl(platform, nvram_path, lockbox_path, cache_path,
+                          device_policy);
+}
+
+bool CacheLockboxForTesting(libstorage::Platform* platform,
+                            const base::FilePath& nvram_path,
+                            const base::FilePath& lockbox_path,
+                            const base::FilePath& cache_path,
+                            policy::DevicePolicyImpl& device_policy) {
+  return CacheLockboxImpl(platform, nvram_path, lockbox_path, cache_path,
+                          device_policy);
 }
 
 }  // namespace cryptohome

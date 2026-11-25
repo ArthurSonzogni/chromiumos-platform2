@@ -4,10 +4,15 @@
 
 #include "cryptohome/lockbox_cache.h"
 
+#include <string>
+
 #include <base/files/file_path.h>
 #include <base/files/file_util.h>
 #include <base/files/scoped_temp_dir.h>
+#include <bindings/device_management_backend.pb.h>
 #include <gtest/gtest.h>
+#include <libstorage/platform/fake_platform.h>
+#include <policy/device_policy_impl.h>
 
 namespace cryptohome {
 namespace {
@@ -64,6 +69,24 @@ class LockboxCacheTest : public testing::Test {
     EXPECT_FALSE(base::PathExists(cache_path_));
   }
 
+  void SetupEnterpriseDevicePolicy(policy::DevicePolicyImpl& device_policy) {
+    enterprise_management::PolicyData policy_data;
+    policy_data.set_username("user@chromepolicytest.com");
+    policy_data.set_device_id("2c477653-2aff-4dc5-b240-b8145f163ffb");
+    policy_data.set_request_token("test-dm-token");
+    policy_data.set_policy_value("");
+
+    enterprise_management::PolicyFetchResponse policy_response;
+    policy_response.set_policy_data(policy_data.SerializeAsString());
+
+    base::FilePath policy_path = tmpdir_.GetPath().AppendASCII("policy");
+    ASSERT_TRUE(
+        base::WriteFile(policy_path, policy_response.SerializeAsString()));
+    device_policy.set_policy_path_for_testing(policy_path);
+    device_policy.set_verify_root_ownership_for_testing(false);
+    device_policy.set_verify_policy_for_testing(false);
+  }
+
   libstorage::Platform platform_;
   base::ScopedTempDir tmpdir_;
   base::FilePath nvram_path_;
@@ -109,6 +132,84 @@ TEST_F(LockboxCacheTest, Success) {
       CacheLockbox(&platform_, nvram_path_, lockbox_path_, cache_path_));
   brillo::Blob cache;
   ASSERT_TRUE(platform_.ReadFile(cache_path_, &cache));
+  EXPECT_EQ(brillo::Blob(std::begin(kLockbox), std::end(kLockbox)), cache);
+}
+
+TEST_F(LockboxCacheTest, RestoreSucceedsWhenLockboxPathIsDirectory) {
+  libstorage::FakePlatform fake_platform;
+  const base::FilePath nvram_path("/tmp/lockbox.nvram");
+  const base::FilePath lockbox_path(
+      "/var/lib/device_management/install_attributes.pb");
+  const base::FilePath cache_path("/run/lockbox/install_attributes.pb");
+
+  ASSERT_TRUE(fake_platform.CreateDirectory(nvram_path.DirName()));
+  ASSERT_TRUE(fake_platform.CreateDirectory(lockbox_path));
+  ASSERT_TRUE(fake_platform.CreateDirectory(cache_path.DirName()));
+  ASSERT_TRUE(fake_platform.CreateDirectory(base::FilePath("/home/.shadow")));
+  ASSERT_TRUE(fake_platform.WriteFile(
+      nvram_path, brillo::Blob(std::begin(kNvram), std::end(kNvram))));
+
+  policy::DevicePolicyImpl device_policy;
+  SetupEnterpriseDevicePolicy(device_policy);
+
+  EXPECT_TRUE(CacheLockboxForTesting(&fake_platform, nvram_path, lockbox_path,
+                                     cache_path, device_policy));
+  brillo::Blob cache;
+  ASSERT_TRUE(fake_platform.ReadFile(cache_path, &cache));
+  EXPECT_EQ(brillo::Blob(std::begin(kLockbox), std::end(kLockbox)), cache);
+}
+
+TEST_F(LockboxCacheTest, RestoreSucceedsWhenIndicatorPathIsDirectory) {
+  libstorage::FakePlatform fake_platform;
+  const base::FilePath nvram_path("/tmp/lockbox.nvram");
+  const base::FilePath lockbox_path(
+      "/var/lib/device_management/install_attributes.pb");
+  const base::FilePath cache_path("/run/lockbox/install_attributes.pb");
+
+  ASSERT_TRUE(fake_platform.CreateDirectory(nvram_path.DirName()));
+  ASSERT_TRUE(fake_platform.CreateDirectory(lockbox_path.DirName()));
+  ASSERT_TRUE(fake_platform.CreateDirectory(cache_path.DirName()));
+  ASSERT_TRUE(fake_platform.CreateDirectory(
+      base::FilePath("/home/.shadow/install_attributes.restored")));
+  ASSERT_TRUE(fake_platform.WriteFile(
+      nvram_path, brillo::Blob(std::begin(kNvram), std::end(kNvram))));
+
+  policy::DevicePolicyImpl device_policy;
+  SetupEnterpriseDevicePolicy(device_policy);
+
+  EXPECT_TRUE(CacheLockboxForTesting(&fake_platform, nvram_path, lockbox_path,
+                                     cache_path, device_policy));
+  const brillo::Blob expected(std::begin(kLockbox), std::end(kLockbox));
+  brillo::Blob cache;
+  ASSERT_TRUE(fake_platform.ReadFile(cache_path, &cache));
+  EXPECT_EQ(expected, cache);
+  brillo::Blob restored_lockbox;
+  ASSERT_TRUE(fake_platform.ReadFile(lockbox_path, &restored_lockbox));
+  EXPECT_EQ(expected, restored_lockbox);
+}
+
+TEST_F(LockboxCacheTest, RestoreSucceedsWhenBothStatefulPathsAreDirectories) {
+  libstorage::FakePlatform fake_platform;
+  const base::FilePath nvram_path("/tmp/lockbox.nvram");
+  const base::FilePath lockbox_path(
+      "/var/lib/device_management/install_attributes.pb");
+  const base::FilePath cache_path("/run/lockbox/install_attributes.pb");
+
+  ASSERT_TRUE(fake_platform.CreateDirectory(nvram_path.DirName()));
+  ASSERT_TRUE(fake_platform.CreateDirectory(lockbox_path));
+  ASSERT_TRUE(fake_platform.CreateDirectory(cache_path.DirName()));
+  ASSERT_TRUE(fake_platform.CreateDirectory(
+      base::FilePath("/home/.shadow/install_attributes.restored")));
+  ASSERT_TRUE(fake_platform.WriteFile(
+      nvram_path, brillo::Blob(std::begin(kNvram), std::end(kNvram))));
+
+  policy::DevicePolicyImpl device_policy;
+  SetupEnterpriseDevicePolicy(device_policy);
+
+  EXPECT_TRUE(CacheLockboxForTesting(&fake_platform, nvram_path, lockbox_path,
+                                     cache_path, device_policy));
+  brillo::Blob cache;
+  ASSERT_TRUE(fake_platform.ReadFile(cache_path, &cache));
   EXPECT_EQ(brillo::Blob(std::begin(kLockbox), std::end(kLockbox)), cache);
 }
 
