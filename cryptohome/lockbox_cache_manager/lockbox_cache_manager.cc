@@ -4,9 +4,14 @@
 
 #include "cryptohome/lockbox_cache_manager/lockbox_cache_manager.h"
 
+#include <sys/stat.h>
+
+#include <cstddef>
 #include <string>
+#include <utility>
 #include <vector>
 
+#include <base/files/file.h>
 #include <base/files/file_util.h>
 #include <base/logging.h>
 #include <brillo/file_utils.h>
@@ -16,12 +21,15 @@
 namespace cryptohome {
 
 namespace {
+constexpr size_t kMaxInstallAttributesSize = 1024 * 1024;  // 1 MiB.
+
 MigrationStatus CopyFileAtomic(const base::FilePath& from_path,
                                const base::FilePath& to_path,
                                mode_t mode) {
   // Read the file contents to a string.
   std::string contents;
-  if (!base::ReadFileToString(from_path, &contents)) {
+  if (!base::ReadFileToStringWithMaxSize(from_path, &contents,
+                                         kMaxInstallAttributesSize)) {
     LOG(ERROR) << "Failed to read from " << from_path.value();
     return MigrationStatus::kReadFail;
   }
@@ -75,8 +83,9 @@ bool LockboxCacheManager::Run() {
 
   if (migration_status != MigrationStatus::kNotNeeded &&
       migration_status != MigrationStatus::kSuccess) {
+    // Legacy migration is best-effort; do not abort lockbox verification and
+    // cache creation on migration failure.
     LOG(ERROR) << "Failed to migrate install-time attributes content!";
-    return false;
   }
 
   // Pre-work is done. It's time for validation and cache creation.
@@ -96,8 +105,14 @@ bool LockboxCacheManager::Run() {
 }
 
 MigrationStatus LockboxCacheManager::MigrateInstallAttributesIfNeeded() {
-  if (!base::PathExists(install_attrs_old_path_)) {
+  base::stat_wrapper_t st = {};
+  if (base::File::Lstat(install_attrs_old_path_, &st) != 0) {
     LOG(INFO) << "No legacy install-attributes is found";
+    return MigrationStatus::kNotNeeded;
+  }
+  if (!S_ISREG(st.st_mode)) {
+    LOG(WARNING) << "Legacy install-attributes path is not a regular file: "
+                 << install_attrs_old_path_.value();
     return MigrationStatus::kNotNeeded;
   }
   LOG(INFO) << "Legacy install-attributes found. Attempting migration...";

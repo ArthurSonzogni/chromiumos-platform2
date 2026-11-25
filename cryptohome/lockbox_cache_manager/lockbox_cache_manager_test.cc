@@ -72,6 +72,87 @@ TEST_F(LockboxCacheManagerTest,
             manager_->MigrateInstallAttributesIfNeeded());
 }
 
+TEST_F(LockboxCacheManagerTest, MigrationNotNeededForDirectory) {
+  ASSERT_TRUE(base::CreateDirectory(manager_->GetInstallAttrsOldPath()));
+  EXPECT_EQ(MigrationStatus::kNotNeeded,
+            manager_->MigrateInstallAttributesIfNeeded());
+  EXPECT_FALSE(base::PathExists(manager_->GetInstallAttrsNewPath()));
+}
+
+TEST_F(LockboxCacheManagerTest, MigrationNotNeededForSymlink) {
+  base::FilePath target = base_dir_.Append("target_file");
+  ASSERT_TRUE(CreateFile(target, "foobar"));
+  ASSERT_TRUE(
+      base::CreateDirectory(manager_->GetInstallAttrsOldPath().DirName()));
+  ASSERT_TRUE(
+      base::CreateSymbolicLink(target, manager_->GetInstallAttrsOldPath()));
+  EXPECT_EQ(MigrationStatus::kNotNeeded,
+            manager_->MigrateInstallAttributesIfNeeded());
+  EXPECT_FALSE(base::PathExists(manager_->GetInstallAttrsNewPath()));
+}
+
+TEST_F(LockboxCacheManagerTest, MigrationFailsWhenLegacyFileTooLarge) {
+  ASSERT_TRUE(CreateFile(manager_->GetInstallAttrsOldPath(),
+                         std::string(1024 * 1024 + 1, 'a')));
+  EXPECT_EQ(MigrationStatus::kReadFail,
+            manager_->MigrateInstallAttributesIfNeeded());
+  EXPECT_FALSE(base::PathExists(manager_->GetInstallAttrsNewPath()));
+}
+
+TEST_F(LockboxCacheManagerTest, RunSucceedsWithLegacyDirectoryPlanted) {
+  ASSERT_TRUE(base::CreateDirectory(manager_->GetInstallAttrsOldPath()));
+  ASSERT_TRUE(CreateFile(manager_->GetInstallAttrsNewPath(), "foobar"));
+  ASSERT_TRUE(CreateFile(manager_->GetLockboxNvramFilePath(), "nvram"));
+
+#if USE_TPM_DYNAMIC
+  EXPECT_CALL(
+      *platform_,
+      GetAppOutputAndError(
+          testing::ElementsAre("tpm_manager_client", "read_space", _, _), _))
+      .WillOnce(Return(true));
+#else
+  EXPECT_CALL(*platform_,
+              IsOwnedByRoot(manager_->GetLockboxNvramFilePath().value()))
+      .WillOnce(Return(true));
+#endif
+  std::vector<std::string> argv = {
+      "lockbox-cache", "--nvram=" + manager_->GetLockboxNvramFilePath().value(),
+      "--cache=" + manager_->GetLockboxCachePath().value(),
+      "--lockbox=" + manager_->GetInstallAttrsNewPath().value()};
+  EXPECT_CALL(*platform_, GetAppOutputAndError(argv, _)).WillOnce(Return(true));
+
+  EXPECT_TRUE(manager_->Run());
+  EXPECT_FALSE(base::PathExists(manager_->GetLockboxNvramFilePath()));
+}
+
+TEST_F(LockboxCacheManagerTest, RunContinuesOnMigrationFailure) {
+  // Planting a directory at the destination forces CopyFileAtomic() to fail
+  // with EISDIR (kCopyFail). Run() must still execute CreateLockboxCache().
+  ASSERT_TRUE(CreateFile(manager_->GetInstallAttrsOldPath(), "foobar"));
+  ASSERT_TRUE(base::CreateDirectory(manager_->GetInstallAttrsNewPath()));
+  ASSERT_TRUE(CreateFile(manager_->GetLockboxNvramFilePath(), "nvram"));
+
+#if USE_TPM_DYNAMIC
+  EXPECT_CALL(
+      *platform_,
+      GetAppOutputAndError(
+          testing::ElementsAre("tpm_manager_client", "read_space", _, _), _))
+      .WillOnce(Return(true));
+#else
+  EXPECT_CALL(*platform_,
+              IsOwnedByRoot(manager_->GetLockboxNvramFilePath().value()))
+      .WillOnce(Return(true));
+#endif
+  std::vector<std::string> argv = {
+      "lockbox-cache", "--nvram=" + manager_->GetLockboxNvramFilePath().value(),
+      "--cache=" + manager_->GetLockboxCachePath().value(),
+      "--lockbox=" + manager_->GetInstallAttrsNewPath().value()};
+  EXPECT_CALL(*platform_, GetAppOutputAndError(argv, _)).WillOnce(Return(true));
+
+  EXPECT_TRUE(manager_->Run());
+  EXPECT_FALSE(base::PathExists(manager_->GetLockboxNvramFilePath()));
+}
+
 #if USE_TPM_DYNAMIC
 
 TEST_F(LockboxCacheManagerTest, LockboxCacheCreationSuccessNoTpm) {
