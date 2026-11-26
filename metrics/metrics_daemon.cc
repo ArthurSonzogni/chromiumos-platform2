@@ -125,6 +125,7 @@ const int kMemuseIntervals[] = {
 
 constexpr char kDailyUseTimeName[] = "Platform.DailyUseTime";
 constexpr char kUnaggregatedUseTimeName[] = "Platform.UnaggregatedUsageTime";
+// Backing file names for cumulative counters used to compute crash rates.
 constexpr char kCumulativeUseTimeName[] = "Platform.CumulativeUseTime";
 constexpr char kCumulativeCpuTimeName[] = "Platform.CumulativeCpuTime";
 constexpr char kKernelCrashIntervalName[] = "Platform.KernelCrashInterval";
@@ -1396,12 +1397,6 @@ void MetricsDaemon::SendKernelCrashesCumulativeCountStats() {
              100);  // number of buckets
 
   int64_t cpu_use_ms = version_cumulative_cpu_use_->Get();
-  SendSample(kCumulativeCpuTimeName,
-             cpu_use_ms / 1000,  // stat is in seconds
-             1,                  // device may be used very little...
-             8 * 1000 * 1000,    // ... or a lot (a little over 90 days)
-             100);
-
   // On the first run after an autoupdate, cpu_use_ms and active_use_seconds
   // can be zero.  Avoid division by zero.
   if (cpu_use_ms > 0) {
@@ -1414,10 +1409,6 @@ void MetricsDaemon::SendKernelCrashesCumulativeCountStats() {
 
   int64_t active_use_seconds = version_cumulative_active_use_->Get();
   if (active_use_seconds > 0) {
-    SendSample(kCumulativeUseTimeName, active_use_seconds,
-               1,                // device may be used very little...
-               8 * 1000 * 1000,  // ... or a lot (about 90 days)
-               100);
     // Same as above, but per year of active time.
     SendSample("Platform.KernelCrashesPerActiveYear",
                crashes_count * kSecondsPerDay * 365 / active_use_seconds, 1,
