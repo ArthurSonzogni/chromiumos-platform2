@@ -2,14 +2,12 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-#include <memory>
 #include <string>
 
 #include <base/logging.h>
 #include <base/time/time.h>
 #include <brillo/flag_helper.h>
 #include <brillo/syslog_logging.h>
-#include <metrics/metrics_library.h>
 
 #include "machine-id-regen/machine_id_regen.h"
 
@@ -36,13 +34,10 @@ int main(int argc, char* argv[]) {
     return 1;
   }
 
-  std::shared_ptr<MetricsLibrary> metrics_lib =
-      std::make_shared<MetricsLibrary>();
-
   base::TimeDelta minimum_age = base::Seconds(FLAGS_minimum_age * 1000 * 1000);
-  if (!machineidregen::regen_machine_id(
-          base::FilePath(kStateDir), base::FilePath(FLAGS_machine_id_file),
-          FLAGS_reason, metrics_lib, minimum_age)) {
+  if (!machineidregen::regen_machine_id(base::FilePath(kStateDir),
+                                        base::FilePath(FLAGS_machine_id_file),
+                                        FLAGS_reason, minimum_age)) {
     return 1;
   }
 

@@ -10,13 +10,11 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-#include <algorithm>
 #include <array>
 #include <cstdio>
 #include <cstring>
 #include <fstream>
 #include <iostream>
-#include <memory>
 #include <string>
 #include <utility>
 #include <vector>
@@ -43,51 +41,6 @@ constexpr char kRegenEventName[] = "cros-machine-id-regenerated";
 constexpr char kAvahiServiceName[] = "org.freedesktop.Avahi";
 constexpr char kAvahiInterfaceName[] = "org.freedesktop.Avahi.Server";
 constexpr char kAvahiMethodName[] = "SetHostName";
-
-struct MetricsDescription {
-  const std::string reason;
-  const std::string pretty;
-  const int value;
-  MetricsDescription() : reason("unknown"), pretty("Unknown"), value(0) {}
-  MetricsDescription(const std::string& reason,
-                     const std::string& pretty,
-                     int value)
-      : reason(reason), pretty(pretty), value(value) {}
-};
-
-bool emit_metrics(const std::string& reason,
-                  std::shared_ptr<MetricsLibrary> metrics_lib,
-                  base::TimeDelta last_update_s) {
-  std::vector<std::shared_ptr<MetricsDescription>> reasons = {
-      std::make_shared<MetricsDescription>("network", "Network", 1),
-      std::make_shared<MetricsDescription>("periodic", "Periodic", 2)};
-  std::vector<std::shared_ptr<MetricsDescription>>::iterator it = std::find_if(
-      reasons.begin(), reasons.end(),
-      [&reason](const std::shared_ptr<MetricsDescription>& metrics) {
-        return metrics->reason.compare(reason);
-      });
-  std::shared_ptr<MetricsDescription> metrics = nullptr;
-  if (it == reasons.end()) {
-    metrics = std::make_shared<MetricsDescription>();
-  } else {
-    metrics = *it;
-  }
-
-  if (!metrics_lib->SendSparseToUMA("ChromeOS.MachineIdRegen.Reason",
-                                    metrics->value)) {
-    return false;
-  }
-
-  if (last_update_s.is_zero()) {
-    return false;
-  }
-
-  return metrics_lib->SendToUMA("ChromeOS.MachineIdRegen.AgeSeconds",
-                                last_update_s.InSeconds(), 0, 86400, 50) &&
-         metrics_lib->SendToUMA(
-             "ChromeOS.MachineIdRegen.AgeSeconds_" + metrics->pretty,
-             last_update_s.InSeconds(), 0, 86400, 50);
-}
 
 std::string generate_machine_id() {
   uint8_t machine_id[16];
@@ -142,7 +95,6 @@ bool emit_machine_id_regen(scoped_refptr<dbus::Bus> bus) {
 bool regen_machine_id(const base::FilePath& state_dir,
                       const base::FilePath& machine_id_file,
                       const std::string& reason,
-                      std::shared_ptr<MetricsLibrary> metrics_lib,
                       base::TimeDelta minimum_age_seconds) {
   FileAutoLock lock(base::FilePath(state_dir.value() + "/lock"));
   if (!lock.lock()) {
@@ -203,13 +155,6 @@ bool regen_machine_id(const base::FilePath& state_dir,
 
   LOG(INFO) << "Regenerated " << machine_id_file
             << " (reason: " + reason + ") ";
-
-  bool emit_result =
-      emit_metrics(reason, metrics_lib, seconds_since_last_update);
-  if (!emit_result) {
-    LOG(ERROR) << "Error while emitting metrics";
-    return false;
-  }
 
   if (!lock.unlock()) {
     LOG(ERROR) << "Could not release lock";
