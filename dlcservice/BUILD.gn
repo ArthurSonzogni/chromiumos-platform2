@@ -189,9 +189,9 @@ executable("dlcservice_util") {
 # For dlcverify:
 executable("dlcverify") {
   sources = [ "tools/dlcverify.cc" ]
+  install_path = "bin"
   configs += [ ":target_defaults" ]
   deps = [ ":libdlcverify" ]
-  install_path = "/usr/local/bin"
 }
 
 # For test:
