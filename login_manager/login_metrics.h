@@ -68,12 +68,6 @@ class LoginMetrics {
     ALL_INVALID = 2,
     NUM_VALUES = 3
   };
-  enum SwitchToFeatureFlagMappingStatus {
-    SWITCHES_ABSENT = 0,
-    SWITCHES_VALID = 1,
-    SWITCHES_INVALID = 2,
-    NUM_SWITCHES_STATUSES = 3,
-  };
   // Current state of the browser process at the moment we decide to abort it.
   // Includes the standard Linux process states. Also includes an error bucket
   // so we can see if LivenessCheckerImpl::GetBrowserState() is failing. Used by
@@ -135,10 +129,6 @@ class LoginMetrics {
 
   // Submits to UMA the browser shutdown time of normal exit.
   virtual void SendBrowserShutdownTime(base::TimeDelta browser_shutdown_time);
-
-  // Submits a UMA sample indicating compatibility feature flag mapping status.
-  virtual void SendSwitchToFeatureFlagMappingStatus(
-      SwitchToFeatureFlagMappingStatus status);
 
   // Submits to UMA the time it took for a response to be received after a
   // liveness ping was sent.

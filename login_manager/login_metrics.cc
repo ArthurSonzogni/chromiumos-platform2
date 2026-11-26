@@ -33,9 +33,6 @@ const char kInvalidDevicePolicyFilesStatus[] =
     "Enterprise.InvalidDevicePolicyFilesStatus";
 const char kLoginMountNamespaceMetric[] = "Login.MountNamespaceCreationSuccess";
 
-const char kSwitchToFeatureFlagMappingStatus[] =
-    "Login.SwitchToFeatureFlagMappingStatus";
-
 const char kLivenessPingResponseTimeMetric[] =
     "ChromeOS.Liveness.PingResponseTime";
 
@@ -86,14 +83,6 @@ void LoginMetrics::SendBrowserShutdownTime(
       static_cast<int>(browser_shutdown_time.InMilliseconds()),
       static_cast<int>(base::Milliseconds(1).InMilliseconds()),
       static_cast<int>(base::Seconds(12).InMilliseconds()), 50);
-}
-
-void LoginMetrics::SendSwitchToFeatureFlagMappingStatus(
-    SwitchToFeatureFlagMappingStatus status) {
-  metrics_lib_.SendEnumToUMA(
-      kSwitchToFeatureFlagMappingStatus, static_cast<int>(status),
-      static_cast<int>(
-          SwitchToFeatureFlagMappingStatus::NUM_SWITCHES_STATUSES));
 }
 
 void LoginMetrics::SendLivenessPingResponseTime(base::TimeDelta response_time) {

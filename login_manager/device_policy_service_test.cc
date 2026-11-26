@@ -624,29 +624,6 @@ TEST_F(DevicePolicyServiceTest, FeatureFlags) {
   EXPECT_THAT(service_->GetFeatureFlags(), ElementsAre("first", "second"));
 }
 
-// TODO(crbug/1104193): Remove this test when switch to feature flag mapping
-// compatibility code is no longer needed.
-TEST_F(DevicePolicyServiceTest, FeatureFlagsCompatiblity) {
-  MockNssUtil nss;
-  InitService(&nss, true);
-
-  em::ChromeDeviceSettingsProto settings;
-
-#pragma GCC diagnostic push
-#pragma GCC diagnostic ignored "-Wdeprecated-declarations"
-  settings.mutable_feature_flags()->add_switches("invalid");
-  settings.mutable_feature_flags()->add_switches(
-      "--enable-features=DarkLightMode");
-  settings.mutable_feature_flags()->add_switches("--unknown-switch");
-#pragma GCC diagnostic pop
-
-  ASSERT_NO_FATAL_FAILURE(InitPolicy(settings, owner_, fake_sig_, ""));
-  SetExpectationsAndStorePolicy(MakeChromePolicyNamespace(), store_,
-                                policy_proto_);
-
-  EXPECT_THAT(service_->GetFeatureFlags(), ElementsAre("dark-light-mode@1"));
-}
-
 TEST_F(DevicePolicyServiceTest, ExtraCommandLineArguments) {
   MockNssUtil nss;
   InitService(&nss, true);

@@ -34,7 +34,6 @@
 #include "crypto/signature_verifier.h"
 #include "login_manager/blob_util.h"
 #include "login_manager/dbus_util.h"
-#include "login_manager/feature_flags_util.h"
 #include "login_manager/login_metrics.h"
 #include "login_manager/nss_util.h"
 #include "login_manager/policy_key.h"
@@ -199,38 +198,8 @@ void DevicePolicyService::Store(const PolicyNamespace& ns,
 }
 
 std::vector<std::string> DevicePolicyService::GetFeatureFlags() {
-  using Status = LoginMetrics::SwitchToFeatureFlagMappingStatus;
-  auto status = Status::SWITCHES_ABSENT;
-  std::vector<std::string> feature_flags;
-  const em::ChromeDeviceSettingsProto& settings = GetSettings();
-
-  if (settings.feature_flags().feature_flags_size() > 0) {
-    for (const auto& feature_flag : settings.feature_flags().feature_flags()) {
-      feature_flags.push_back(feature_flag);
-    }
-  } else {
-    // Previous versions of this code allowed raw switches to be specified in
-    // device settings, stored in the now deprecated |switches| proto message
-    // field. In order to keep existing device settings data files working, map
-    // these switches back to feature flags.
-    // TODO(crbug/1104193): Remove compatibility code when no longer needed.
-#pragma GCC diagnostic push
-#pragma GCC diagnostic ignored "-Wdeprecated-declarations"
-    if (settings.feature_flags().switches_size() > 0) {
-      status = Status::SWITCHES_VALID;
-      for (const auto& switch_string : settings.feature_flags().switches()) {
-        if (!MapSwitchToFeatureFlags(switch_string, &feature_flags)) {
-          LOG(WARNING) << "Invalid feature flag switch: " << switch_string;
-          status = Status::SWITCHES_INVALID;
-        }
-      }
-    }
-#pragma GCC diagnostic pop
-  }
-
-  metrics_->SendSwitchToFeatureFlagMappingStatus(status);
-
-  return feature_flags;
+  const auto& feature_flags = GetSettings().feature_flags().feature_flags();
+  return {feature_flags.begin(), feature_flags.end()};
 }
 
 std::vector<std::string> DevicePolicyService::GetExtraCommandLineArguments() {
