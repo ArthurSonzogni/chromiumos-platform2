@@ -222,13 +222,6 @@ const int MetricsDaemon::kMetricsProcStatFirstLineItemsCount = 11;
 const char MetricsDaemon::kMetricScaledCpuFrequencyName[] =
     "Platform.CpuFrequencyThermalScaling";
 
-// Zram sysfs entries.
-
-const char MetricsDaemon::kComprDataSizeName[] = "compr_data_size";
-const char MetricsDaemon::kOrigDataSizeName[] = "orig_data_size";
-const char MetricsDaemon::kZeroPagesName[] = "zero_pages";
-const char MetricsDaemon::kMMStatName[] = "mm_stat";
-
 // Detachable base autosuspend metrics.
 
 const char MetricsDaemon::kMetricDetachableBaseActivePercentName[] =
@@ -972,11 +965,7 @@ void MetricsDaemon::MeminfoCallback(base::TimeDelta wait) {
     LOG(WARNING) << "cannot read " << meminfo_path.value().c_str();
     return;
   }
-  // Make both calls even if the first one fails.  Only stop rescheduling if
-  // both calls fail, since some platforms do not support zram.
-  bool success = ProcessMeminfo(meminfo_raw);
-  success = ReportZram(base::FilePath("/sys/block/zram0")) || success;
-  if (success) {
+  if (ProcessMeminfo(meminfo_raw)) {
     base::SingleThreadTaskRunner::GetCurrentDefault()->PostDelayedTask(
         FROM_HERE,
         base::BindOnce(&MetricsDaemon::MeminfoCallback, GET_THIS_FOR_POSTTASK(),
@@ -1103,108 +1092,6 @@ bool MetricsDaemon::ReadFileToUint64(const base::FilePath& path,
                  << path.value();
     return false;
   }
-  return true;
-}
-
-// static
-bool MetricsDaemon::ReadZramStat(const base::FilePath& zram_dir,
-                                 uint64_t* compr_data_size_out,
-                                 uint64_t* orig_data_size_out,
-                                 uint64_t* zero_pages_out,
-                                 uint64_t* incompr_pages_out) {
-  const base::FilePath mm_stat_path = zram_dir.Append(kMMStatName);
-  std::string content;
-
-  if (!base::ReadFileToString(mm_stat_path, &content)) {
-    // If mm_stat is not present, try to read zram stat from the old stat files.
-    if (!ReadFileToUint64(zram_dir.Append(kComprDataSizeName),
-                          compr_data_size_out) ||
-        !ReadFileToUint64(zram_dir.Append(kOrigDataSizeName),
-                          orig_data_size_out) ||
-        !ReadFileToUint64(zram_dir.Append(kZeroPagesName), zero_pages_out)) {
-      LOG(WARNING) << "Cannot open zram stat files";
-      return false;
-    }
-    *incompr_pages_out = 0;
-    return true;
-  }
-
-  int num_items =
-      sscanf(content.c_str(),
-             "%" PRIu64 " %" PRIu64 " %*d %*d %*d %" PRIu64 " %*d %" PRIu64,
-             orig_data_size_out, compr_data_size_out, zero_pages_out,
-             incompr_pages_out);
-  // incompr_pages is only expected in kernel >= 4.19
-  if (num_items == 3) {
-    *incompr_pages_out = 0;
-  }
-  if (num_items < 3) {
-    LOG(WARNING) << "Found " << num_items << " item(s) in "
-                 << mm_stat_path.value() << ", expected at least 3";
-    return false;
-  }
-
-  return true;
-}
-
-bool MetricsDaemon::ReportZram(const base::FilePath& zram_dir) {
-  if (!base::DirectoryExists(zram_dir)) {
-    return false;
-  }
-
-  // Data sizes are in bytes.  |zero_pages| and |incompr_pages| are in number of
-  // pages.
-  uint64_t compr_data_size, orig_data_size, zero_pages, incompr_pages;
-  const size_t page_size = 4096;
-
-  if (!ReadZramStat(zram_dir, &compr_data_size, &orig_data_size, &zero_pages,
-                    &incompr_pages)) {
-    return false;
-  }
-
-  // |orig_data_size| does not include zero-filled pages.
-  orig_data_size += zero_pages * page_size;
-
-  if (incompr_pages > 0) {
-    // incompr_pages is the number of incompressible 4k pages.
-    const int incompr_pages_size = incompr_pages * page_size;
-    // The values of interest for incompr_pages size is between 1MB and 1GB.
-    // The units are number of 4k pages.
-    SendSample("Platform.ZramIncompressiblePages", incompr_pages, 256,
-               256 * 1024, 50);
-    SendLinearSample("Platform.ZramIncompressibleRatioPercent.PreCompression",
-                     incompr_pages_size * 100 / orig_data_size, 100, 101);
-    SendLinearSample("Platform.ZramIncompressibleRatioPercent.PostCompression",
-                     incompr_pages_size * 100 / compr_data_size, 100, 101);
-  }
-
-  const int compr_data_size_mb = compr_data_size >> 20;
-  const int savings_mb = (orig_data_size - compr_data_size) >> 20;
-
-  // Report compressed size in megabytes.  100 MB or less has little impact.
-  SendSample("Platform.ZramCompressedSize", compr_data_size_mb, 100, 4000, 50);
-  SendSample("Platform.ZramSavings", savings_mb, 100, 4000, 50);
-  // The compression ratio is multiplied by 100 for better resolution.  The
-  // ratios of interest are between 1 and 6 (100% and 600% as reported).  We
-  // don't want samples when very little memory is being compressed.
-  //
-  // A race in older versions of zram can make orig_data_size underflow and
-  // be reported as a large positive number, so we also need to ensure that
-  // orig_data_size multiplied by 100 isn't going to overflow.
-  if (compr_data_size_mb >= 1 &&
-      orig_data_size < (1ull << (sizeof(orig_data_size) * 8 - 1)) / 100) {
-    SendSample("Platform.ZramCompressionRatioPercent",
-               orig_data_size * 100 / compr_data_size, 100, 600, 50);
-  }
-  // The values of interest for zero_pages are between 1MB and 1GB.  The units
-  // are number of pages.
-  SendSample("Platform.ZramZeroPages", zero_pages, 256, 256 * 1024, 50);
-  // Send ratio sample only when the ratio exists.
-  if (orig_data_size > 0) {
-    const int zero_percent = zero_pages * page_size * 100 / orig_data_size;
-    SendSample("Platform.ZramZeroRatioPercent", zero_percent, 1, 50, 50);
-  }
-
   return true;
 }
 

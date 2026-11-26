@@ -100,8 +100,6 @@ class MetricsDaemonTest : public testing::Test {
     fake_early_metrics_dir_ = backing_dir_path_.Append(kEarlyMetricsDirName);
     ASSERT_TRUE(base::CreateDirectory(fake_early_metrics_dir_));
 
-    fake_mm_stat_file_ = backing_dir_path_.Append(MetricsDaemon::kMMStatName);
-
     kFakeDiskStats0 = base::StringPrintf(
         kFakeDiskStatsFormat, kFakeReadSectors[0], kFakeWriteSectors[0]);
     kFakeDiskStats1 = base::StringPrintf(
@@ -239,7 +237,6 @@ class MetricsDaemonTest : public testing::Test {
   base::FilePath fake_metrics_file_;
   base::FilePath fake_metrics_dir_;
   base::FilePath fake_early_metrics_dir_;
-  base::FilePath fake_mm_stat_file_;
 
   // Mocks. They are strict mock so that all unexpected
   // calls are marked as failures.
@@ -395,112 +392,6 @@ TEST_F(MetricsDaemonTest, SendCpuThrottleMetrics) {
   CreateUint64ValueFile(fake_scaling_max_freq_, 2000000);
   EXPECT_CALL(metrics_lib_, SendEnumToUMA(_, 100, 101));
   daemon_.SendCpuThrottleMetrics();
-}
-
-TEST_F(MetricsDaemonTest, SendZramMetrics) {
-  EXPECT_TRUE(daemon_.testing_);
-
-  // |compr_data_size| is the size in bytes of compressed data.
-  const uint64_t compr_data_size = 40 * 1000 * 1000;
-  // The constant '3' is a realistic but random choice.
-  // |orig_data_size| does not include zero pages.
-  const uint64_t orig_data_size = compr_data_size * 3;
-  const uint64_t page_size = 4096;
-  const uint64_t zero_pages = 10 * 1000 * 1000 / page_size;
-  std::string value_string = "120000000 40000000 0 0 0 2441 0";
-
-  ASSERT_TRUE(base::WriteFile(fake_mm_stat_file_, value_string));
-
-  const uint64_t real_orig_size = orig_data_size + zero_pages * page_size;
-  const uint64_t zero_ratio_percent =
-      zero_pages * page_size * 100 / real_orig_size;
-  // Ratio samples are in percents.
-  const uint64_t actual_ratio_sample = real_orig_size * 100 / compr_data_size;
-
-  EXPECT_CALL(metrics_lib_, SendToUMA(_, compr_data_size >> 20, _, _, _));
-  EXPECT_CALL(metrics_lib_,
-              SendToUMA(_, (real_orig_size - compr_data_size) >> 20, _, _, _));
-  EXPECT_CALL(metrics_lib_, SendToUMA(_, actual_ratio_sample, _, _, _));
-  EXPECT_CALL(metrics_lib_, SendToUMA(_, zero_pages, _, _, _));
-  EXPECT_CALL(metrics_lib_, SendToUMA(_, zero_ratio_percent, _, _, _));
-
-  EXPECT_TRUE(daemon_.ReportZram(backing_dir_path_));
-}
-
-TEST_F(MetricsDaemonTest, SendZramMetricsOld) {
-  EXPECT_TRUE(daemon_.testing_);
-
-  // |compr_data_size| is the size in bytes of compressed data.
-  const uint64_t compr_data_size = 50 * 1000 * 1000;
-  // The constant '3' is a realistic but random choice.
-  // |orig_data_size| does not include zero pages.
-  const uint64_t orig_data_size = compr_data_size * 3;
-  const uint64_t page_size = 4096;
-  const uint64_t zero_pages = 20 * 1000 * 1000 / page_size;
-
-  CreateUint64ValueFile(
-      backing_dir_path_.Append(MetricsDaemon::kComprDataSizeName),
-      compr_data_size);
-  CreateUint64ValueFile(
-      backing_dir_path_.Append(MetricsDaemon::kOrigDataSizeName),
-      orig_data_size);
-  CreateUint64ValueFile(backing_dir_path_.Append(MetricsDaemon::kZeroPagesName),
-                        zero_pages);
-
-  const uint64_t real_orig_size = orig_data_size + zero_pages * page_size;
-  const uint64_t zero_ratio_percent =
-      zero_pages * page_size * 100 / real_orig_size;
-  // Ratio samples are in percents.
-  const uint64_t actual_ratio_sample = real_orig_size * 100 / compr_data_size;
-  const char uma_incompressible[] = "Platform.ZramIncompressiblePages";
-
-  EXPECT_CALL(metrics_lib_, SendToUMA(_, compr_data_size >> 20, _, _, _));
-  EXPECT_CALL(metrics_lib_,
-              SendToUMA(_, (real_orig_size - compr_data_size) >> 20, _, _, _));
-  EXPECT_CALL(metrics_lib_, SendToUMA(_, actual_ratio_sample, _, _, _));
-  EXPECT_CALL(metrics_lib_, SendToUMA(_, zero_pages, _, _, _));
-  EXPECT_CALL(metrics_lib_, SendToUMA(_, zero_ratio_percent, _, _, _));
-  EXPECT_CALL(metrics_lib_, SendToUMA(uma_incompressible, _, _, _, _)).Times(0);
-
-  EXPECT_TRUE(daemon_.ReportZram(backing_dir_path_));
-}
-
-TEST_F(MetricsDaemonTest, SendZramMetricsWithIncompressiblePageStats) {
-  EXPECT_TRUE(daemon_.testing_);
-
-  // |compr_data_size| is the size in bytes of compressed data.
-  const uint64_t compr_data_size = 60 * 1000 * 1000;
-  // The constant '3' is a realistic but random choice.
-  // |orig_data_size| does not include zero pages.
-  const uint64_t orig_data_size = compr_data_size * 3;
-  const uint64_t page_size = 4096;
-  const uint64_t zero_pages = 30 * 1000 * 1000 / page_size;
-  const uint64_t incompr_pages = 5 * 1000 * 1000 / page_size;
-  std::string value_string = "180000000 60000000 0 0 0 7324 0 1220";
-
-  ASSERT_TRUE(base::WriteFile(fake_mm_stat_file_, value_string));
-
-  const uint64_t real_orig_size = orig_data_size + zero_pages * page_size;
-  const uint64_t zero_ratio_percent =
-      zero_pages * page_size * 100 / real_orig_size;
-  // Ratio samples are in percents.
-  const uint64_t actual_ratio_sample = real_orig_size * 100 / compr_data_size;
-  const uint64_t incompr_pages_ratio_pre =
-      incompr_pages * page_size * 100 / real_orig_size;
-  const uint64_t incompr_pages_ratio_post =
-      incompr_pages * page_size * 100 / compr_data_size;
-
-  EXPECT_CALL(metrics_lib_, SendToUMA(_, compr_data_size >> 20, _, _, _));
-  EXPECT_CALL(metrics_lib_,
-              SendToUMA(_, (real_orig_size - compr_data_size) >> 20, _, _, _));
-  EXPECT_CALL(metrics_lib_, SendToUMA(_, actual_ratio_sample, _, _, _));
-  EXPECT_CALL(metrics_lib_, SendToUMA(_, zero_pages, _, _, _));
-  EXPECT_CALL(metrics_lib_, SendToUMA(_, zero_ratio_percent, _, _, _));
-  EXPECT_CALL(metrics_lib_, SendToUMA(_, incompr_pages, _, _, _));
-  EXPECT_CALL(metrics_lib_, SendEnumToUMA(_, incompr_pages_ratio_pre, _));
-  EXPECT_CALL(metrics_lib_, SendEnumToUMA(_, incompr_pages_ratio_post, _));
-
-  EXPECT_TRUE(daemon_.ReportZram(backing_dir_path_));
 }
 
 TEST_F(MetricsDaemonTest, GetDetachableBaseTimes) {

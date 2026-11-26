@@ -66,13 +66,6 @@ class MetricsDaemon : public brillo::DBusDaemon {
   // See member variable |zone_path_base_| for example usage.
   void SetThermalZonePathBaseForTest(const base::FilePath& path);
 
- protected:
-  // Used also by the unit tests.
-  static const char kComprDataSizeName[];
-  static const char kOrigDataSizeName[];
-  static const char kZeroPagesName[];
-  static const char kMMStatName[];
-
  private:
   friend class MetricsDaemonTest;
   FRIEND_TEST(MetricsDaemonTest, CheckSystemCrash);
@@ -95,9 +88,6 @@ class MetricsDaemon : public brillo::DBusDaemon {
   FRIEND_TEST(MetricsDaemonTest, ReportUserCrashInterval);
   FRIEND_TEST(MetricsDaemonTest, SendSample);
   FRIEND_TEST(MetricsDaemonTest, SendCpuThrottleMetrics);
-  FRIEND_TEST(MetricsDaemonTest, SendZramMetrics);
-  FRIEND_TEST(MetricsDaemonTest, SendZramMetricsOld);
-  FRIEND_TEST(MetricsDaemonTest, SendZramMetricsWithIncompressiblePageStats);
   FRIEND_TEST(MetricsDaemonTest, GetDetachableBaseTimes);
   FRIEND_TEST(MetricsDaemonTest, UpdateUsageStats);
   FRIEND_TEST(MetricsDaemonTest, UpdateUsageStatsTooBig);
@@ -357,20 +347,10 @@ class MetricsDaemon : public brillo::DBusDaemon {
   // Invoked periodically by |update_stats_timeout_id_| to call UpdateStats().
   void HandleUpdateStatsTimeout();
 
-  // Reports zram statistics.
-  bool ReportZram(const base::FilePath& zram_dir);
-
   // Reads a string from a file and converts it to uint64_t.
   static bool ReadFileToUint64(const base::FilePath& path,
                                uint64_t* value,
                                bool warn_on_read_failure = true);
-
-  // Reads zram stat.
-  static bool ReadZramStat(const base::FilePath& zram_dir,
-                           uint64_t* compr_data_size_out,
-                           uint64_t* orig_data_size_out,
-                           uint64_t* zero_pages_out,
-                           uint64_t* incompr_pages_out);
 
   // VARIABLES
 
