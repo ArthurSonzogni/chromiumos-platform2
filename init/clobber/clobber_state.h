@@ -108,6 +108,12 @@ class ClobberState {
   // Removes well-known keys from the VPD.
   static void RemoveVpdKeys();
 
+  // Runs `run_umount` (returning 0 on success) with bounded retries and a short
+  // delay between attempts via `sleep_fn`. Returns true if unmounting succeeds.
+  static bool UnmountEncryptedStatefulWithRetry(
+      const std::function<int()>& run_umount,
+      const std::function<void(base::TimeDelta)>& sleep_fn);
+
   // ClobberState object relies on sub-objects to run:
   // cros_system : to access/mock crossystem
   // ui : to present data on screen

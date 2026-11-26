@@ -1372,3 +1372,52 @@ TEST_F(PreserveEncryptedFilesTest, FlexFilesSymlinksAreNotPreserved) {
   EXPECT_FALSE(base::PathExists(
       fake_stateful_.Append("unencrypted/preserve/flex/flex_id")));
 }
+
+TEST(UnmountEncryptedStatefulWithRetry, SucceedsFirstAttempt) {
+  int attempts = 0;
+  std::vector<base::TimeDelta> sleeps;
+  EXPECT_TRUE(ClobberState::UnmountEncryptedStatefulWithRetry(
+      [&]() {
+        ++attempts;
+        return 0;
+      },
+      [&](base::TimeDelta delay) { sleeps.push_back(delay); }));
+  EXPECT_EQ(attempts, 1);
+  EXPECT_TRUE(sleeps.empty());
+}
+
+TEST(UnmountEncryptedStatefulWithRetry, RetriesUntilSuccess) {
+  const std::vector<int> results = {1, -1, 0};
+  size_t index = 0;
+  std::vector<base::TimeDelta> sleeps;
+  EXPECT_TRUE(ClobberState::UnmountEncryptedStatefulWithRetry(
+      [&]() { return results[index++]; },
+      [&](base::TimeDelta delay) { sleeps.push_back(delay); }));
+  EXPECT_EQ(index, 3);
+  ASSERT_EQ(sleeps.size(), 2);
+  EXPECT_EQ(sleeps[0], base::Milliseconds(200));
+  EXPECT_EQ(sleeps[1], base::Milliseconds(200));
+}
+
+TEST(UnmountEncryptedStatefulWithRetry, SucceedsOnLastAttempt) {
+  int attempts = 0;
+  int sleep_count = 0;
+  EXPECT_TRUE(ClobberState::UnmountEncryptedStatefulWithRetry(
+      [&]() { return ++attempts == 10 ? 0 : 1; },
+      [&](base::TimeDelta) { ++sleep_count; }));
+  EXPECT_EQ(attempts, 10);
+  EXPECT_EQ(sleep_count, 9);
+}
+
+TEST(UnmountEncryptedStatefulWithRetry, FailsAfterMaxAttempts) {
+  int attempts = 0;
+  int sleep_count = 0;
+  EXPECT_FALSE(ClobberState::UnmountEncryptedStatefulWithRetry(
+      [&]() {
+        ++attempts;
+        return 1;
+      },
+      [&](base::TimeDelta) { ++sleep_count; }));
+  EXPECT_EQ(attempts, 10);
+  EXPECT_EQ(sleep_count, 9);
+}

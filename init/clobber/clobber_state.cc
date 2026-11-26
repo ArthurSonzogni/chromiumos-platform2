@@ -40,6 +40,7 @@
 #include <base/strings/string_split.h>
 #include <base/strings/string_util.h>
 #include <base/strings/stringprintf.h>
+#include <base/threading/platform_thread.h>
 #include <brillo/blkdev_utils/get_backing_block_device.h>
 #include <brillo/blkdev_utils/lvm.h>
 #include <brillo/blkdev_utils/storage_device.h>
@@ -182,15 +183,14 @@ void UnmountEncryptedStateful() {
     UnmountVarAndHome();
     return;
   }
-  for (int attempts = 0; attempts < 10; ++attempts) {
-    brillo::ProcessImpl umount_encstateful;
-    umount_encstateful.AddArg(kMountEncryptedPath);
-    umount_encstateful.AddArg("umount");
-    if (umount_encstateful.Run()) {
-      return;
-    }
-  }
-  PLOG(ERROR) << "Failed to unmount encrypted stateful.";
+  ClobberState::UnmountEncryptedStatefulWithRetry(
+      []() {
+        brillo::ProcessImpl umount_encstateful;
+        umount_encstateful.AddArg(kMountEncryptedPath);
+        umount_encstateful.AddArg("umount");
+        return umount_encstateful.Run();
+      },
+      &base::PlatformThread::Sleep);
 }
 
 void UnmountStateful(const base::FilePath& stateful) {
@@ -238,6 +238,30 @@ void MoveRollbackFileToPstore() {
 }
 
 }  // namespace
+
+// static
+bool ClobberState::UnmountEncryptedStatefulWithRetry(
+    const std::function<int()>& run_umount,
+    const std::function<void(base::TimeDelta)>& sleep_fn) {
+  constexpr int kMaxAttempts = 10;
+  constexpr base::TimeDelta kRetryDelay = base::Milliseconds(200);
+  int ret = -1;
+  for (int attempts = 0; attempts < kMaxAttempts; ++attempts) {
+    ret = run_umount();
+    if (ret == 0) {
+      return true;
+    }
+    LOG(WARNING) << "Failed to unmount encrypted stateful (attempt "
+                 << attempts + 1 << "/" << kMaxAttempts
+                 << ", exit code: " << ret << ").";
+    if (attempts + 1 < kMaxAttempts) {
+      sleep_fn(kRetryDelay);
+    }
+  }
+  LOG(ERROR) << "Failed to unmount encrypted stateful after " << kMaxAttempts
+             << " attempts (last exit code: " << ret << ").";
+  return false;
+}
 
 // static
 ClobberState::Arguments ClobberState::ParseArgv(
