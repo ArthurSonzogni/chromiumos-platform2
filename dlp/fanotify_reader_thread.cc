@@ -5,7 +5,6 @@
 #include "dlp/fanotify_reader_thread.h"
 
 #include <fcntl.h>
-#include <linux/version.h>
 #include <sys/fanotify.h>
 #include <sys/ioctl.h>
 #include <sys/stat.h>
@@ -27,34 +26,6 @@ namespace {
 // Kill the daemon if not responding in 10 second.
 constexpr base::TimeDelta kWatchdogTimeout = base::Milliseconds(10000);
 constexpr char kWatchdogName[] = "DLP daemon";
-
-// TODO(b/189218019): this `#if` and everything in it can be removed once the
-// linux-headers-5.4 update is complete.
-#if LINUX_VERSION_CODE < KERNEL_VERSION(5, 4, 0)
-/* Variable length info record following event metadata */
-struct fanotify_event_info_header {
-  __u8 info_type;
-  __u8 pad;
-  __u16 len;
-};
-
-/*
- * Unique file identifier info record.
- * This structure is used for records of types FAN_EVENT_INFO_TYPE_FID,
- * FAN_EVENT_INFO_TYPE_DFID and FAN_EVENT_INFO_TYPE_DFID_NAME.
- * For FAN_EVENT_INFO_TYPE_DFID_NAME there is additionally a null terminated
- * name immediately after the file handle.
- */
-struct fanotify_event_info_fid {
-  struct fanotify_event_info_header hdr;
-  __kernel_fsid_t fsid;
-  /*
-   * Following is an opaque struct file_handle that can be passed as
-   * an argument to open_by_handle_at(2).
-   */
-  unsigned char handle[];
-};
-#endif
 
 // Converts a statx_timestamp struct to time_t.
 time_t ConvertStatxTimestampToTimeT(const struct statx_timestamp& sts) {
@@ -197,8 +168,7 @@ void FanotifyReaderThread::RunLoop() {
         struct file_handle* file_handle;
         struct fanotify_event_info_fid* fid;
         fid = (struct fanotify_event_info_fid*)(metadata + 1);
-        // TODO(b/259688785): Update fanofity headers to include the const.
-        if (fid->hdr.info_type != /*FAN_EVENT_INFO_TYPE_FID=*/1) {
+        if (fid->hdr.info_type != FAN_EVENT_INFO_TYPE_FID) {
           LOG(ERROR) << "expected FID type DELETE_SELF event";
           ForwardUMAErrorToParentThread(
               FanotifyError::kUnexpectedEventInfoTypeError);

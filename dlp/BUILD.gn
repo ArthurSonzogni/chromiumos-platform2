@@ -75,7 +75,6 @@ static_library("libdlp_static") {
     "fanotify_reader_thread.cc",
     "fanotify_watcher.cc",
     "file_id.cc",
-    "kernel_version_tools.cc",
   ]
   configs += [ ":target_defaults" ]
   pkg_deps = [ "libfeatures" ]

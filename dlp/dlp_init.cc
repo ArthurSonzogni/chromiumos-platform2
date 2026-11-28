@@ -23,7 +23,6 @@
 #include <dbus/object_proxy.h>
 
 // #include "dlp/dlp_metrics.h"
-#include "dlp/kernel_version_tools.h"
 
 namespace {
 
@@ -191,59 +190,36 @@ int main(int /* argc */, char* /* argv */[]) {
   int fanotify_perm_fd =
       fanotify_init(FAN_CLASS_CONTENT, O_RDONLY | O_LARGEFILE);
   if (fanotify_perm_fd < 0) {
-    PLOG(ERROR) << "fanotify_init() failed";
+    PLOG(ERROR) << "fanotify_init(FAN_CLASS_CONTENT) failed";
     // TODO(b/416549734): Fix metrics reporting during init.
     // dlp_metrics.SendFanotifyError(dlp::FanotifyError::kInitError);
     return 1;
   }
 
-  const std::pair<int, int> kernel_version = dlp::GetKernelVersion();
-
-  // TODO(b/416549734): Fix metrics reporting during init.
-  // dlp_metrics.SendBooleanHistogram(
-  //     dlp::kDlpFanotifyMarkFilesystemSupport,
-  //     kernel_version >= dlp::kMinKernelVersionForFanMarkFilesystem);
-
-  if (kernel_version >= dlp::kMinKernelVersionForFanMarkFilesystem) {
-    if (fanotify_mark(fanotify_perm_fd, FAN_MARK_ADD | FAN_MARK_FILESYSTEM,
-                      FAN_OPEN_PERM, AT_FDCWD, home_path.value().c_str()) < 0) {
-      PLOG(ERROR) << "fanotify_mark for OPEN_PERM (" << home_path << ") failed";
-      // TODO(b/416549734): Fix metrics reporting during init.
-      // dlp_metrics.SendFanotifyError(dlp::FanotifyError::kMarkError);
-      return 1;
-    }
-  } else {
-    LOG(INFO) << "FAN_MARK_FILESYSTEM is not supported, DLP is not active";
+  if (fanotify_mark(fanotify_perm_fd, FAN_MARK_ADD | FAN_MARK_FILESYSTEM,
+                    FAN_OPEN_PERM, AT_FDCWD, home_path.value().c_str()) < 0) {
+    PLOG(ERROR) << "fanotify_mark for OPEN_PERM (" << home_path << ") failed";
+    // TODO(b/416549734): Fix metrics reporting during init.
+    // dlp_metrics.SendFanotifyError(dlp::FanotifyError::kMarkError);
+    return 1;
   }
 
-  // TODO(b/416549734): Fix metrics reporting during init.
-  // dlp_metrics.SendBooleanHistogram(
-  //     dlp::kDlpFanotifyDeleteEventSupport,
-  //     kernel_version >= dlp::kMinKernelVersionForFanDeleteEvents);
-
-  int fanoify_notif_fd = 0;
-  if (kernel_version >= dlp::kMinKernelVersionForFanDeleteEvents) {
-    fanoify_notif_fd =
-        fanotify_init(FAN_CLASS_NOTIF | /*FAN_REPORT_FID=*/0x00000200, 0);
-    if (fanoify_notif_fd < 0) {
-      PLOG(ERROR) << "fanotify_init() failed";
-      // TODO(b/416549734): Fix metrics reporting during init.
-      // dlp_metrics.SendFanotifyError(dlp::FanotifyError::kInitError);
-      return 1;
-    }
-  } else {
-    LOG(INFO) << "FAN_DELETE_SELF is not supported, DLP is not listening to "
-                 "file deletions";
+  int fanotify_notif_fd = fanotify_init(FAN_CLASS_NOTIF | FAN_REPORT_FID, 0);
+  if (fanotify_notif_fd < 0) {
+    PLOG(ERROR) << "fanotify_init(FAN_CLASS_NOTIF | FAN_REPORT_FID) failed";
+    // TODO(b/416549734): Fix metrics reporting during init.
+    // dlp_metrics.SendFanotifyError(dlp::FanotifyError::kInitError);
+    return 1;
   }
 
   // Setup minijail.
   ScopedMinijail j =
-      SetupMinijail(home_path, {fanotify_perm_fd, fanoify_notif_fd});
+      SetupMinijail(home_path, {fanotify_perm_fd, fanotify_notif_fd});
 
   // Configure arguments.
   const std::string fanotify_perm_fd_s = base::NumberToString(fanotify_perm_fd);
   const std::string fanotify_notif_fd_s =
-      base::NumberToString(fanoify_notif_fd);
+      base::NumberToString(fanotify_notif_fd);
   const char* const args[] = {kDlpPath,
                               fanotify_perm_fd_s.c_str(),
                               fanotify_notif_fd_s.c_str(),

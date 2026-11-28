@@ -13,11 +13,6 @@
 
 namespace dlp {
 
-constexpr char kDlpFanotifyDeleteEventSupport[] =
-    "Enterprise.Dlp.FanotifyDeleteEventSupport";
-constexpr char kDlpFanotifyMarkFilesystemSupport[] =
-    "Enterprise.Dlp.FanotifyMarkFilesystemSupport";
-
 constexpr char kDlpInitErrorHistogram[] = "Enterprise.Dlp.Errors.DaemonInit";
 constexpr char kDlpFanotifyErrorHistogram[] = "Enterprise.Dlp.Errors.Fanotify";
 constexpr char kDlpFileDatabaseErrorHistogram[] =

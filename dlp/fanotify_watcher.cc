@@ -17,7 +17,6 @@
 #include "base/task/sequenced_task_runner.h"
 #include "base/task/single_thread_task_runner.h"
 #include "dlp/fanotify_reader_thread.h"
-#include "dlp/kernel_version_tools.h"
 
 namespace dlp {
 
@@ -35,8 +34,7 @@ FanotifyWatcher::FanotifyWatcher(base::WeakPtr<Delegate> delegate,
     fd_events_thread_.StartThread(fanotify_perm_fd);
   }
 
-  if (GetKernelVersion() >= kMinKernelVersionForFanDeleteEvents &&
-      fanotify_notif_fd >= 0) {
+  if (fanotify_notif_fd >= 0) {
     fanotify_fh_events_fd_.reset(fanotify_notif_fd);
     fh_events_thread_.StartThread(fanotify_notif_fd);
   }
@@ -47,8 +45,7 @@ FanotifyWatcher::~FanotifyWatcher() = default;
 void FanotifyWatcher::AddFileDeleteWatch(const base::FilePath& path) {
   DCHECK(task_runner_->RunsTasksInCurrentSequence());
 
-  if (GetKernelVersion() >= kMinKernelVersionForFanDeleteEvents &&
-      fanotify_fh_events_fd_.get() >= 0) {
+  if (fanotify_fh_events_fd_.get() >= 0) {
     int res = fanotify_mark(fanotify_fh_events_fd_.get(), FAN_MARK_ADD,
                             FAN_DELETE_SELF, AT_FDCWD, path.value().c_str());
 
