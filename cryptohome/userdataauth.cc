@@ -2331,6 +2331,24 @@ UserDataAuth::LockToSingleUserMountUntilReboot(
       SanitizeUserName(GetAccountId(account_id));
 
   homedirs_->SetLockedToSingleUser();
+
+#if USE_TPM_INSECURE_FALLBACK
+  const auto hwsec_enabled = hwsec_->IsEnabled();
+  const bool hwsec_unsupported =
+      !hwsec_enabled.ok() &&
+      hwsec_enabled.err_status().error().ToString() == "No backend";
+  const bool hwsec_disabled = hwsec_enabled.ok() && !*hwsec_enabled;
+  if (hwsec_unsupported || hwsec_disabled) {
+    // hwsec isn't supported or is currently disabled
+    return user_data_auth::CRYPTOHOME_ERROR_NOT_SET;
+  } else if (!hwsec_enabled.ok()) {
+    LOG(ERROR) << "Failed to get hwsec enablement for "
+                  "LockToSingleUserMountUntilReboot: "
+               << hwsec_enabled.status();
+    return user_data_auth::CRYPTOHOME_ERROR_FAILED_TO_READ_PCR;
+  }
+#endif  // USE_TPM_INSECURE_FALLBACK
+
   brillo::Blob pcr_value;
 
   hwsec::StatusOr<bool> is_current_user_set = hwsec_->IsCurrentUserSet();
