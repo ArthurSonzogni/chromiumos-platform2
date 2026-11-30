@@ -5,7 +5,9 @@
 #ifndef DEBUGD_SRC_EC_TYPEC_TOOL_H_
 #define DEBUGD_SRC_EC_TYPEC_TOOL_H_
 
+#include <optional>
 #include <string>
+#include <string_view>
 
 #include <brillo/errors/error.h>
 #include <gtest/gtest_prod.h>
@@ -35,6 +37,11 @@ class EcTypeCTool {
   friend class EcTypeCToolTest;
   FRIEND_TEST(EcTypeCToolTest, DpStateTest);
   FRIEND_TEST(EcTypeCToolTest, HpdStateTest);
+  FRIEND_TEST(EcTypeCToolTest, ModeToNameTest);
+
+  // Maps a typecd::TypeCMode value to the corresponding `ectool typeccontrol
+  // entermode` argument name, or std::nullopt if unknown.
+  static std::optional<std::string_view> ModeToName(uint32_t mode);
 
   // Internal helper functions that parse DP and HPD state. This allows the
   // logic to be unit tested without having to mock out ectool calls.

@@ -1277,8 +1277,8 @@
       </arg>
       <arg name="mode" type="u" direction="in">
         <tp:docstring>
-          The mode number argument specifying the mode to be entered.
-          This will be used in the ectool command directly without changes.
+          The mode number argument specifying the mode to be entered
+          (0=dp, 1=tbt, 2=usb4).
         </tp:docstring>
       </arg>
       <arg name="output" type="s" direction="out">

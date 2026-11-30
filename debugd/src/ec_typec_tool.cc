@@ -7,10 +7,10 @@
 #include <vector>
 
 #include <base/files/file_path.h>
-#include <base/strings/stringprintf.h>
 #include <base/strings/string_number_conversions.h>
 #include <base/strings/string_split.h>
 #include <base/strings/string_util.h>
+#include <base/strings/stringprintf.h>
 #include <brillo/key_value_store.h>
 #include <re2/re2.h>
 
@@ -64,18 +64,35 @@ std::string EcTypeCTool::GetInventory() {
   return output;
 }
 
+std::optional<std::string_view> EcTypeCTool::ModeToName(uint32_t mode) {
+  switch (mode) {
+    case 0:
+      return "dp";
+    case 1:
+      return "tbt";
+    case 2:
+      return "usb4";
+    default:
+      return std::nullopt;
+  }
+}
+
 bool EcTypeCTool::EnterMode(brillo::ErrorPtr* error,
                             uint32_t port_num,
                             uint32_t mode,
                             std::string* output) {
+  const auto mode_name = ModeToName(mode);
+  if (!mode_name) {
+    DEBUGD_ADD_ERROR_FMT(error, kErrorPath, "Invalid Type-C mode: %u", mode);
+    return false;
+  }
+
   const auto seccomp_policy_path =
       base::FilePath(kSandboxDirPath).Append(GetEctoolPolicyFile("typec"));
 
-  std::vector<std::string> ectool_args = {"typeccontrol"};
-  ectool_args.push_back(base::StringPrintf("%u", port_num));
-  // 2nd argument is '2' for enter mode.
-  ectool_args.push_back("2");
-  ectool_args.push_back(base::StringPrintf("%u", mode));
+  std::vector<std::string> ectool_args = {"typeccontrol",
+                                          base::StringPrintf("%u", port_num),
+                                          "entermode", std::string(*mode_name)};
 
   if (!RunEctoolWithArgs(error, seccomp_policy_path, ectool_args, kRunAs,
                          output)) {
@@ -91,10 +108,8 @@ bool EcTypeCTool::ExitMode(brillo::ErrorPtr* error,
   const auto seccomp_policy_path =
       base::FilePath(kSandboxDirPath).Append(GetEctoolPolicyFile("typec"));
 
-  std::vector<std::string> ectool_args = {"typeccontrol"};
-  ectool_args.push_back(base::StringPrintf("%u", port_num));
-  // 2nd argument is '0' for exit mode.
-  ectool_args.push_back("0");
+  std::vector<std::string> ectool_args = {
+      "typeccontrol", base::StringPrintf("%u", port_num), "exitmodes"};
 
   if (!RunEctoolWithArgs(error, seccomp_policy_path, ectool_args, kRunAs,
                          output)) {

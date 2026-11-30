@@ -4,6 +4,8 @@
 
 #include "debugd/src/ec_typec_tool.h"
 
+#include <optional>
+
 #include <gtest/gtest.h>
 
 namespace {
@@ -68,6 +70,13 @@ TEST_F(EcTypeCToolTest, HpdStateTest) {
   // Differently named GPIO returned.
   input = std::string("GPIO foo = 0");
   EXPECT_FALSE(typec_tool.ParseHpdState(&error, 1, input, &hpd));
+}
+
+TEST_F(EcTypeCToolTest, ModeToNameTest) {
+  EXPECT_EQ(EcTypeCTool::ModeToName(0), "dp");
+  EXPECT_EQ(EcTypeCTool::ModeToName(1), "tbt");
+  EXPECT_EQ(EcTypeCTool::ModeToName(2), "usb4");
+  EXPECT_EQ(EcTypeCTool::ModeToName(3), std::nullopt);
 }
 
 }  // namespace debugd
