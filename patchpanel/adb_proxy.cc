@@ -22,7 +22,6 @@
 #include <brillo/key_value_store.h>
 #include <chromeos/dbus/service_constants.h>
 #include <chromeos/net-base/byte_utils.h>
-#include <chromeos/net-base/ipv4_address.h>
 #include <chromeos/net-base/socket.h>
 #include <chromeos/net-base/socket_forwarder.h>
 #include <dbus/message.h>
@@ -38,9 +37,6 @@
 
 namespace patchpanel {
 namespace {
-// adb-proxy will connect to adbd on its standard TCP port.
-constexpr uint16_t kTcpConnectPort = 5555;
-constexpr net_base::IPv4Address kTcpAddr(100, 115, 92, 2);
 constexpr uint32_t kVsockPort = 5555;
 constexpr int kMaxConn = 16;
 constexpr int kDbusTimeoutMs = 200;
@@ -138,24 +134,7 @@ std::unique_ptr<net_base::Socket> AdbProxy::Connect() const {
     LOG(INFO) << "Established adbd connection to " << addr_vm;
     return dst;
   }
-  PLOG(WARNING) << "Failed to connect VSOCK socket to adbd at " << addr_vm
-                << " - falling back to TCP";
-
-  // Fallback to TCP.
-  struct sockaddr_in addr_in = {0};
-  addr_in.sin_family = AF_INET;
-  addr_in.sin_port = htons(kTcpConnectPort);
-  addr_in.sin_addr = kTcpAddr.ToInAddr();
-  dst = net_base::Socket::Create(AF_INET, SOCK_STREAM);
-  if (!dst) {
-    PLOG(ERROR) << "Failed to create TCP socket";
-    return nullptr;
-  }
-  if (dst->Connect((const struct sockaddr*)&addr_in, sizeof(addr_in))) {
-    LOG(INFO) << "Established adbd connection to " << addr_in;
-    return dst;
-  }
-  PLOG(ERROR) << "Failed to connect TCP socket to adbd at " << addr_in;
+  PLOG(ERROR) << "Failed to connect VSOCK socket to adbd at " << addr_vm;
   return nullptr;
 }
 
