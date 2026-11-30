@@ -24,8 +24,8 @@ FanotifyWatcher::FanotifyWatcher(base::WeakPtr<Delegate> delegate,
                                  int fanotify_perm_fd,
                                  int fanotify_notif_fd)
     : task_runner_(base::SequencedTaskRunner::GetCurrentDefault()),
-      fd_events_thread_(task_runner_, weak_factory_.GetWeakPtr()),
       fh_events_thread_(task_runner_, weak_factory_.GetWeakPtr()),
+      fd_events_thread_(task_runner_, weak_factory_.GetWeakPtr()),
       delegate_(delegate) {
   DCHECK(delegate_);
 
@@ -40,7 +40,21 @@ FanotifyWatcher::FanotifyWatcher(base::WeakPtr<Delegate> delegate,
   }
 }
 
-FanotifyWatcher::~FanotifyWatcher() = default;
+FanotifyWatcher::~FanotifyWatcher() {
+  // Stop the FAN_CLASS_CONTENT reader thread and close its FD before stopping
+  // and closing FAN_CLASS_NOTIF so perm_group's fanotify_release() wakes any
+  // FAN_OPEN_PERM waiters before notif_group enters fsnotify_destroy_group()
+  // (b/402438326). Joining each reader thread before closing its FD also
+  // avoids FD-reuse races and closes the SIGKILL window while select() holds a
+  // kernel file reference.
+  fd_events_thread_.Stop();
+  fanotify_fd_events_fd_.reset();
+  if (on_perm_fd_closed_for_testing_) {
+    std::move(on_perm_fd_closed_for_testing_).Run();
+  }
+  fh_events_thread_.Stop();
+  fanotify_fh_events_fd_.reset();
+}
 
 void FanotifyWatcher::AddFileDeleteWatch(const base::FilePath& path) {
   DCHECK(task_runner_->RunsTasksInCurrentSequence());

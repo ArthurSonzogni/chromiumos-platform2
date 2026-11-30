@@ -12,6 +12,7 @@
 
 #include <utility>
 
+#include <base/check_op.h>
 #include <base/files/file_path.h>
 #include <base/files/file_util.h>
 #include <base/logging.h>
@@ -140,6 +141,8 @@ ScopedMinijail SetupMinijail(const base::FilePath& home_path,
   minijail_parse_seccomp_filters(j.get(), kDlpSeccompPolicy);
   minijail_use_seccomp_filter(j.get());
 
+  // Preserve exact FD numbers so fanotify_perm_fd > fanotify_notif_fd remains
+  // true in /usr/sbin/dlp (see b/402438326).
   for (const auto& fd : fds_to_preserve) {
     minijail_preserve_fd(j.get(), fd, fd);
   }
@@ -187,6 +190,20 @@ int main(int /* argc */, char* /* argv */[]) {
   const base::FilePath home_path = GetUserHomePath(sanitized_username);
 
   // Initialize fanotify file descriptors.
+  // Create fanotify_notif_fd before fanotify_perm_fd so that
+  // fanotify_perm_fd > fanotify_notif_fd. On ungraceful process exit
+  // (e.g. SIGKILL), close_files() iterates FDs in ascending order and queues
+  // __fput() via LIFO task_work, so the higher FD (FAN_CLASS_CONTENT) runs
+  // fsnotify_destroy_group() before the lower FD (FAN_CLASS_NOTIF), avoiding
+  // the fsnotify_destroy_group AB-BA deadlock (b/402438326).
+  int fanotify_notif_fd = fanotify_init(FAN_CLASS_NOTIF | FAN_REPORT_FID, 0);
+  if (fanotify_notif_fd < 0) {
+    PLOG(ERROR) << "fanotify_init(FAN_CLASS_NOTIF | FAN_REPORT_FID) failed";
+    // TODO(b/416549734): Fix metrics reporting during init.
+    // dlp_metrics.SendFanotifyError(dlp::FanotifyError::kInitError);
+    return 1;
+  }
+
   int fanotify_perm_fd =
       fanotify_init(FAN_CLASS_CONTENT, O_RDONLY | O_LARGEFILE);
   if (fanotify_perm_fd < 0) {
@@ -195,20 +212,13 @@ int main(int /* argc */, char* /* argv */[]) {
     // dlp_metrics.SendFanotifyError(dlp::FanotifyError::kInitError);
     return 1;
   }
+  CHECK_GT(fanotify_perm_fd, fanotify_notif_fd);
 
   if (fanotify_mark(fanotify_perm_fd, FAN_MARK_ADD | FAN_MARK_FILESYSTEM,
                     FAN_OPEN_PERM, AT_FDCWD, home_path.value().c_str()) < 0) {
     PLOG(ERROR) << "fanotify_mark for OPEN_PERM (" << home_path << ") failed";
     // TODO(b/416549734): Fix metrics reporting during init.
     // dlp_metrics.SendFanotifyError(dlp::FanotifyError::kMarkError);
-    return 1;
-  }
-
-  int fanotify_notif_fd = fanotify_init(FAN_CLASS_NOTIF | FAN_REPORT_FID, 0);
-  if (fanotify_notif_fd < 0) {
-    PLOG(ERROR) << "fanotify_init(FAN_CLASS_NOTIF | FAN_REPORT_FID) failed";
-    // TODO(b/416549734): Fix metrics reporting during init.
-    // dlp_metrics.SendFanotifyError(dlp::FanotifyError::kInitError);
     return 1;
   }
 

@@ -69,6 +69,10 @@ class FanotifyReaderThread : public base::PlatformThread::Delegate {
   // Starts the thread to read events from |fanotify_fd|.
   void StartThread(int fanotify_fd);
 
+  // Signals the thread to stop and joins it before the caller closes
+  // |fanotify_fd|. Safe to call multiple times or if not started.
+  void Stop();
+
  private:
   // base::PlatformThread::Delegate overrides:
   void ThreadMain() override;
@@ -85,6 +89,7 @@ class FanotifyReaderThread : public base::PlatformThread::Delegate {
   base::WeakPtr<Delegate> const delegate_;
 
   int fanotify_fd_ = -1;
+  base::ScopedFD stop_fd_;
   base::PlatformThreadHandle handle_;
 };
 

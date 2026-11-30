@@ -160,6 +160,7 @@ DlpAdaptor::DlpAdaptor(
 }
 
 DlpAdaptor::~DlpAdaptor() {
+  fanotify_watcher_.reset();
   if (!pending_files_to_add_.empty()) {
     DCHECK(!db_);
     dlp_metrics_->SendAdaptorError(

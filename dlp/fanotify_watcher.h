@@ -79,12 +79,18 @@ class FanotifyWatcher : public FanotifyReaderThread::Delegate {
   // them identifies objects by file handles (FAN_CLASS_NOTIF) and another
   // identifies objects by file descriptors (FAN_CLASS_CONTENT).
   //
-  // fanotify file descriptors should be destructed before the reader thread so
-  // that the read loop there will exit on closed file descriptor.
-  FanotifyReaderThread fd_events_thread_;
+  // Each reader thread must be stopped and joined before its FD is closed (so
+  // no kernel file ref remains in select() and no worker thread can reuse the
+  // FD while RunLoop() is active). Additionally, the FAN_CLASS_CONTENT thread
+  // and FD must be torn down completely before FAN_CLASS_NOTIF so perm_group's
+  // fanotify_release() wakes all permission waiters before notif_group enters
+  // fsnotify_destroy_group() (b/402438326).
+  base::ScopedFD fanotify_fh_events_fd_;
   FanotifyReaderThread fh_events_thread_;
   base::ScopedFD fanotify_fd_events_fd_;
-  base::ScopedFD fanotify_fh_events_fd_;
+  FanotifyReaderThread fd_events_thread_;
+
+  base::OnceClosure on_perm_fd_closed_for_testing_;
 
   base::WeakPtr<Delegate> delegate_;
 };

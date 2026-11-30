@@ -2,6 +2,7 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
+#include <base/check_op.h>
 #include <base/command_line.h>
 #include <base/files/file_path.h>
 #include <base/files/file_util.h>
@@ -30,6 +31,9 @@ int main(int argc, char* argv[]) {
   int fanotify_notif_fd;
   CHECK(base::StringToInt(cl->GetArgs()[1], &fanotify_notif_fd))
       << "second parameter should be a fanotify fd";
+  // Ensure FAN_CLASS_CONTENT has a higher FD than FAN_CLASS_NOTIF so
+  // ungraceful exit releases the permission group first (b/402438326).
+  CHECK_GT(fanotify_perm_fd, fanotify_notif_fd);
   base::FilePath home_dir = base::FilePath(cl->GetArgs()[2]);
   if (!base::DirectoryExists(home_dir)) {
     LOG(ERROR) << "home path " << home_dir << " does not exist.";

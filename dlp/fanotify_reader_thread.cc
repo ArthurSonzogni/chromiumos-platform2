@@ -5,10 +5,14 @@
 #include "dlp/fanotify_reader_thread.h"
 
 #include <fcntl.h>
+#include <sys/eventfd.h>
 #include <sys/fanotify.h>
 #include <sys/ioctl.h>
 #include <sys/stat.h>
 
+#include <algorithm>
+#include <cerrno>
+#include <cstdint>
 #include <memory>
 #include <utility>
 #include <vector>
@@ -65,16 +69,31 @@ FanotifyReaderThread::FanotifyReaderThread(
 }
 
 FanotifyReaderThread::~FanotifyReaderThread() {
-  if (!handle_.is_null()) {
-    base::PlatformThread::Join(handle_);
-  }
+  Stop();
 }
 
 void FanotifyReaderThread::StartThread(int fanotify_fd) {
   CHECK(parent_task_runner_->RunsTasksInCurrentSequence());
   fanotify_fd_ = fanotify_fd;
+  stop_fd_.reset(eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC));
+  PCHECK(stop_fd_.is_valid());
 
   CHECK(base::PlatformThread::Create(0, this, &handle_));
+}
+
+void FanotifyReaderThread::Stop() {
+  CHECK(parent_task_runner_->RunsTasksInCurrentSequence());
+  if (handle_.is_null()) {
+    return;
+  }
+  uint64_t val = 1;
+  if (HANDLE_EINTR(write(stop_fd_.get(), &val, sizeof(val))) < 0 &&
+      errno != EAGAIN) {
+    PLOG(WARNING) << "Failed to signal fanotify reader stop fd";
+  }
+  base::PlatformThread::Join(handle_);
+  handle_ = base::PlatformThreadHandle();
+  stop_fd_.reset();
 }
 
 void FanotifyReaderThread::ThreadMain() {
@@ -91,6 +110,9 @@ void FanotifyReaderThread::RunLoop() {
 
   CHECK_LE(0, fanotify_fd_);
   CHECK_GT(FD_SETSIZE, fanotify_fd_);
+  CHECK_LE(0, stop_fd_.get());
+  CHECK_GT(FD_SETSIZE, stop_fd_.get());
+  const int nfds = std::max(fanotify_fd_, stop_fd_.get()) + 1;
 
   // Set constant large buffer size per fanotify man page recommendations.
   char buffer[4096];
@@ -98,26 +120,28 @@ void FanotifyReaderThread::RunLoop() {
     fd_set rfds;
     FD_ZERO(&rfds);
     FD_SET(fanotify_fd_, &rfds);
-    // Re-check file descriptor every second.
-    struct timeval tv;
-    tv.tv_sec = 1;
-    tv.tv_usec = 0;
+    FD_SET(stop_fd_.get(), &rfds);
 
-    // Wait until some fanotify events are available.
+    // Wait until fanotify events are available or Stop() is signaled.
     int select_result =
-        HANDLE_EINTR(select(fanotify_fd_ + 1, &rfds, nullptr, nullptr, &tv));
+        HANDLE_EINTR(select(nfds, &rfds, nullptr, nullptr, nullptr));
     if (select_result < 0) {
       PLOG(WARNING) << "select failed";
       ForwardUMAErrorToParentThread(FanotifyError::kSelectError);
       return;
-    } else if (select_result == 0) {
+    }
+    if (FD_ISSET(stop_fd_.get(), &rfds)) {
+      return;
+    }
+    if (!FD_ISSET(fanotify_fd_, &rfds)) {
       continue;
     }
 
     ssize_t bytes_read =
         HANDLE_EINTR(read(fanotify_fd_, buffer, sizeof(buffer)));
-    if (bytes_read < 0) {
-      PLOG(WARNING) << "read from fanotify fd failed, possibly exiting";
+    if (bytes_read <= 0) {
+      PLOG_IF(WARNING, bytes_read < 0)
+          << "read from fanotify fd failed, possibly exiting";
       // Not reporting UMA because the parent object might already be deleted.
       return;
     }
