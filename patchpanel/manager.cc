@@ -17,6 +17,8 @@
 #include <base/posix/eintr_wrapper.h>
 #include <base/strings/string_number_conversions.h>
 #include <base/task/single_thread_task_runner.h>
+#include <chromeos/net-base/ip_address.h>
+#include <chromeos/net-base/ipv4_address.h>
 #include <chromeos/net-base/mac_address.h>
 #include <chromeos/net-base/process_manager.h>
 #include <chromeos/net-base/technology.h>
@@ -837,8 +839,65 @@ void Manager::OnDnsRedirectionRulesAutoclose(int lifeline_fd) {
   }
 }
 
+// static
+bool Manager::IsValidDnsRedirectionRule(
+    const SetDnsRedirectionRuleRequest& request,
+    const net_base::IPAddress& proxy_address,
+    const GetDevicesResponse& devices) {
+  if (!Datapath::IsValidDnsProxyAddress(request.type(), proxy_address)) {
+    return false;
+  }
+
+  switch (request.type()) {
+    case SetDnsRedirectionRuleRequest::USER:
+    case SetDnsRedirectionRuleRequest::EXCLUDE_DESTINATION:
+      return true;
+    case SetDnsRedirectionRuleRequest::DEFAULT:
+    case SetDnsRedirectionRuleRequest::ARC: {
+      if (request.input_ifname().empty()) {
+        return false;
+      }
+      const bool is_arc = request.type() == SetDnsRedirectionRuleRequest::ARC;
+      for (const auto& device : devices.devices()) {
+        const bool type_matches =
+            is_arc ? (device.guest_type() == NetworkDevice::ARC ||
+                      device.guest_type() == NetworkDevice::ARCVM)
+                   : (device.guest_type() == NetworkDevice::TERMINA_VM ||
+                      device.guest_type() == NetworkDevice::CONNECTED_NS);
+        if (!type_matches || device.ifname() != request.input_ifname()) {
+          continue;
+        }
+        if (proxy_address.GetFamily() == net_base::IPFamily::kIPv6) {
+          return proxy_address.IsIPv6LinkLocal();
+        }
+        const net_base::IPv4Address host_ipv4(device.host_ipv4_addr());
+        return !host_ipv4.IsZero() &&
+               proxy_address == net_base::IPAddress(host_ipv4);
+      }
+      return false;
+    }
+    default:
+      return false;
+  }
+}
+
 bool Manager::SetDnsRedirectionRule(const SetDnsRedirectionRuleRequest& request,
                                     base::ScopedFD client_fd) {
+  const auto proxy_address =
+      net_base::IPAddress::CreateFromString(request.proxy_address());
+  if (!proxy_address) {
+    LOG(ERROR) << __func__ << ": proxy_address is invalid IP address: "
+               << request.proxy_address();
+    return false;
+  }
+  if (!IsValidDnsRedirectionRule(request, *proxy_address, GetDevices())) {
+    LOG(ERROR) << __func__ << ": Invalid DNS redirection rule for "
+               << SetDnsRedirectionRuleRequest::RuleType_Name(request.type())
+               << " on " << request.input_ifname() << " with proxy_address "
+               << *proxy_address;
+    return false;
+  }
+
   int lifeline_fd = client_fd.get();
   auto cancel_lifeline_fd = lifeline_fd_svc_.AddLifelineFD(
       std::move(client_fd),
@@ -849,13 +908,6 @@ bool Manager::SetDnsRedirectionRule(const SetDnsRedirectionRuleRequest& request,
     return false;
   }
 
-  const auto proxy_address =
-      net_base::IPAddress::CreateFromString(request.proxy_address());
-  if (!proxy_address) {
-    LOG(ERROR) << __func__ << ": proxy_address is invalid IP address: "
-               << request.proxy_address();
-    return false;
-  }
   DnsRedirectionRule rule{.type = request.type(),
                           .input_ifname = request.input_ifname(),
                           .proxy_address = *proxy_address,

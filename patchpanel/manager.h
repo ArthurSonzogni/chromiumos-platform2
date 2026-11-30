@@ -14,6 +14,7 @@
 
 #include <base/files/scoped_file.h>
 #include <base/memory/weak_ptr.h>
+#include <chromeos/net-base/ip_address.h>
 #include <chromeos/net-base/process_manager.h>
 #include <patchpanel/proto_bindings/patchpanel_service.pb.h>
 
@@ -98,6 +99,14 @@ class Manager : public ForwardingService {
 
   // Starts or stops VPN lockdown.
   void SetVpnLockdown(bool enable_vpn_lockdown);
+
+  // Validates that a SetDnsRedirectionRule request targets an allowed DNS proxy
+  // address for |request.type()|, and for DEFAULT/ARC guest rules matches an
+  // active virtual device in |devices|.
+  static bool IsValidDnsRedirectionRule(
+      const patchpanel::SetDnsRedirectionRuleRequest& request,
+      const net_base::IPAddress& proxy_address,
+      const patchpanel::GetDevicesResponse& devices);
 
   // Creates iptables rules requests from dns-proxy.
   bool SetDnsRedirectionRule(

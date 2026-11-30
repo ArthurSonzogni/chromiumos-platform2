@@ -234,6 +234,18 @@ class Datapath {
   // it is assumed the client will teardown the namespace.
   void StopRoutingNamespace(const ConnectedNamespace& nsinfo);
 
+  // Returns true if |addr| satisfies the stateless address constraints for
+  // |type|:
+  // - USER: kDnsProxyDefaultIPv4Address or kDnsProxyDefaultIPv6Address.
+  // - EXCLUDE_DESTINATION: kDnsProxySystemIPv4Address or
+  //   kDnsProxySystemIPv6Address.
+  // - DEFAULT / ARC: IPv6 addresses must be link-local (fe80::/64) and IPv4
+  //   addresses must be non-zero (exact guest host-IPv4 and interface
+  //   ownership are further validated in Manager::IsValidDnsRedirectionRule).
+  static bool IsValidDnsProxyAddress(
+      patchpanel::SetDnsRedirectionRuleRequest::RuleType type,
+      const net_base::IPAddress& addr);
+
   // Start or stop DNS traffic redirection to DNS proxy. The rules created
   // depend on the type requested.
   bool StartDnsRedirection(const DnsRedirectionRule& rule);

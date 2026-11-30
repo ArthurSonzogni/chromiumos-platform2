@@ -25,6 +25,7 @@
 #include <gtest/gtest.h>
 #include <patchpanel/proto_bindings/patchpanel_service.pb.h>
 
+#include "patchpanel/address_manager.h"
 #include "patchpanel/firewall.h"
 #include "patchpanel/iptables.h"
 #include "patchpanel/mock_process_runner.h"
@@ -1257,11 +1258,11 @@ TEST_F(DatapathTest, StartDnsRedirection_Default) {
   runner_.ExpectCallIptables(
       IpFamily::kIPv6,
       "nat -A redirect_default_dns -i vmtap0 -p udp --dport 53 -j "
-      "DNAT --to-destination ::1 -w");
+      "DNAT --to-destination fe80::1 -w");
   runner_.ExpectCallIptables(
       IpFamily::kIPv6,
       "nat -A redirect_default_dns -i vmtap0 -p tcp --dport 53 -j "
-      "DNAT --to-destination ::1 -w");
+      "DNAT --to-destination fe80::1 -w");
   runner_.ExpectCallIptables(
       IpFamily::kIPv6,
       "filter -A ingress_dns_proxy -p udp --dport 53 -i vmtap0 -j "
@@ -1295,42 +1296,51 @@ TEST_F(DatapathTest, StartDnsRedirection_Default) {
   DnsRedirectionRule rule6 = {
       .type = patchpanel::SetDnsRedirectionRuleRequest::DEFAULT,
       .input_ifname = "vmtap0",
-      .proxy_address = *net_base::IPAddress::CreateFromString("::1"),
+      .proxy_address = *net_base::IPAddress::CreateFromString("fe80::1"),
   };
 
-  datapath_->StartDnsRedirection(rule4);
-  datapath_->StartDnsRedirection(rule6);
+  EXPECT_TRUE(datapath_->StartDnsRedirection(rule4));
+  EXPECT_TRUE(datapath_->StartDnsRedirection(rule6));
 }
 
 TEST_F(DatapathTest, StartDnsRedirection_User) {
   runner_.ExpectCallIptables(
       IpFamily::kIPv4,
       "nat -A redirect_user_dns -p udp --dport 53 -j DNAT "
-      "--to-destination 100.115.92.130 -w");
+      "--to-destination 127.0.0.3 -w");
   runner_.ExpectCallIptables(
       IpFamily::kIPv4,
       "nat -A redirect_user_dns -p tcp --dport 53 -j DNAT "
-      "--to-destination 100.115.92.130 -w");
+      "--to-destination 127.0.0.3 -w");
   runner_.ExpectCallIptables(
       IpFamily::kIPv4,
-      "filter -A accept_egress_to_dns_proxy -d 100.115.92.130 -j "
-      "ACCEPT -w");
+      "filter -A accept_egress_to_dns_proxy -p udp -d 127.0.0.3 --dport "
+      "53 -j ACCEPT -w");
+  runner_.ExpectCallIptables(
+      IpFamily::kIPv4,
+      "filter -A accept_egress_to_dns_proxy -p tcp -d 127.0.0.3 --dport "
+      "53 -j ACCEPT -w");
   runner_.ExpectCallIptables(
       IpFamily::kIPv6,
       "nat -A redirect_user_dns -p udp --dport 53 -j DNAT "
-      "--to-destination ::1 -w");
+      "--to-destination fd64:ffff::3 -w");
   runner_.ExpectCallIptables(
       IpFamily::kIPv6,
       "nat -A redirect_user_dns -p tcp --dport 53 -j DNAT "
-      "--to-destination ::1 -w");
+      "--to-destination fd64:ffff::3 -w");
   runner_.ExpectCallIptables(
       IpFamily::kIPv6,
-      "filter -A accept_egress_to_dns_proxy -d ::1 -j ACCEPT -w");
+      "filter -A accept_egress_to_dns_proxy -p udp -d fd64:ffff::3 --dport 53 "
+      "-j ACCEPT -w");
+  runner_.ExpectCallIptables(
+      IpFamily::kIPv6,
+      "filter -A accept_egress_to_dns_proxy -p tcp -d fd64:ffff::3 --dport 53 "
+      "-j ACCEPT -w");
 
   DnsRedirectionRule rule4 = {
       .type = patchpanel::SetDnsRedirectionRuleRequest::USER,
       .input_ifname = "",
-      .proxy_address = *net_base::IPAddress::CreateFromString("100.115.92.130"),
+      .proxy_address = net_base::IPAddress(kDnsProxyDefaultIPv4Address),
       .nameservers = {*net_base::IPAddress::CreateFromString("8.8.8.8"),
                       *net_base::IPAddress::CreateFromString("8.4.8.4"),
                       *net_base::IPAddress::CreateFromString("1.1.1.1")},
@@ -1338,38 +1348,49 @@ TEST_F(DatapathTest, StartDnsRedirection_User) {
   DnsRedirectionRule rule6 = {
       .type = patchpanel::SetDnsRedirectionRuleRequest::USER,
       .input_ifname = "",
-      .proxy_address = *net_base::IPAddress::CreateFromString("::1"),
+      .proxy_address = net_base::IPAddress(kDnsProxyDefaultIPv6Address),
       .nameservers =
           {*net_base::IPAddress::CreateFromString("2001:4860:4860::8888"),
            *net_base::IPAddress::CreateFromString("2001:4860:4860::8844")},
   };
 
-  datapath_->StartDnsRedirection(rule4);
-  datapath_->StartDnsRedirection(rule6);
+  EXPECT_TRUE(datapath_->StartDnsRedirection(rule4));
+  EXPECT_TRUE(datapath_->StartDnsRedirection(rule6));
 }
 
 TEST_F(DatapathTest, StartDnsRedirection_ExcludeDestination) {
   runner_.ExpectCallIptables(
       IpFamily::kIPv4,
-      "nat -I redirect_user_dns -p udp ! -d 100.115.92.130 --dport "
+      "nat -I redirect_user_dns -p udp ! -d 127.0.0.2 --dport "
       "53 -j RETURN -w");
   runner_.ExpectCallIptables(
       IpFamily::kIPv4,
-      "nat -I redirect_user_dns -p tcp ! -d 100.115.92.130 --dport "
+      "nat -I redirect_user_dns -p tcp ! -d 127.0.0.2 --dport "
       "53 -j RETURN -w");
   runner_.ExpectCallIptables(
       IpFamily::kIPv4,
-      "filter -A accept_egress_to_dns_proxy -d 100.115.92.130 -j "
-      "ACCEPT -w");
+      "filter -A accept_egress_to_dns_proxy -p udp -d 127.0.0.2 --dport "
+      "53 -j ACCEPT -w");
+  runner_.ExpectCallIptables(
+      IpFamily::kIPv4,
+      "filter -A accept_egress_to_dns_proxy -p tcp -d 127.0.0.2 --dport "
+      "53 -j ACCEPT -w");
   runner_.ExpectCallIptables(
       IpFamily::kIPv6,
-      "nat -I redirect_user_dns -p udp ! -d ::1 --dport 53 -j RETURN -w");
+      "nat -I redirect_user_dns -p udp ! -d fd64:ffff::2 --dport 53 -j RETURN "
+      "-w");
   runner_.ExpectCallIptables(
       IpFamily::kIPv6,
-      "nat -I redirect_user_dns -p tcp ! -d ::1 --dport 53 -j RETURN -w");
+      "nat -I redirect_user_dns -p tcp ! -d fd64:ffff::2 --dport 53 -j RETURN "
+      "-w");
   runner_.ExpectCallIptables(
       IpFamily::kIPv6,
-      "filter -A accept_egress_to_dns_proxy -d ::1 -j ACCEPT -w");
+      "filter -A accept_egress_to_dns_proxy -p udp -d fd64:ffff::2 --dport 53 "
+      "-j ACCEPT -w");
+  runner_.ExpectCallIptables(
+      IpFamily::kIPv6,
+      "filter -A accept_egress_to_dns_proxy -p tcp -d fd64:ffff::2 --dport 53 "
+      "-j ACCEPT -w");
 
   runner_.ExpectCallIptables(IpFamily::kDual,
                              "nat -I OUTPUT -m mark --mark "
@@ -1378,16 +1399,133 @@ TEST_F(DatapathTest, StartDnsRedirection_ExcludeDestination) {
   DnsRedirectionRule rule4 = {
       .type = patchpanel::SetDnsRedirectionRuleRequest::EXCLUDE_DESTINATION,
       .input_ifname = "",
-      .proxy_address = *net_base::IPAddress::CreateFromString("100.115.92.130"),
+      .proxy_address = net_base::IPAddress(kDnsProxySystemIPv4Address),
   };
   DnsRedirectionRule rule6 = {
       .type = patchpanel::SetDnsRedirectionRuleRequest::EXCLUDE_DESTINATION,
       .input_ifname = "",
-      .proxy_address = *net_base::IPAddress::CreateFromString("::1"),
+      .proxy_address = net_base::IPAddress(kDnsProxySystemIPv6Address),
   };
 
-  datapath_->StartDnsRedirection(rule4);
-  datapath_->StartDnsRedirection(rule6);
+  EXPECT_TRUE(datapath_->StartDnsRedirection(rule4));
+  EXPECT_TRUE(datapath_->StartDnsRedirection(rule6));
+}
+
+TEST_F(DatapathTest, IsValidDnsProxyAddress) {
+  const auto check = [](patchpanel::SetDnsRedirectionRuleRequest::RuleType type,
+                        std::string_view ip) {
+    return Datapath::IsValidDnsProxyAddress(
+        type, *net_base::IPAddress::CreateFromString(ip));
+  };
+
+  // USER only allows the root-namespace default proxy loopback addresses.
+  EXPECT_TRUE(
+      check(patchpanel::SetDnsRedirectionRuleRequest::USER, "127.0.0.3"));
+  EXPECT_TRUE(
+      check(patchpanel::SetDnsRedirectionRuleRequest::USER, "fd64:ffff::3"));
+  for (std::string_view invalid :
+       {"127.0.0.2", "fd64:ffff::2", "127.0.0.1", "100.115.92.130",
+        "100.115.92.2", "8.8.8.8", "203.0.113.7", "192.168.1.1", "0.0.0.0",
+        "fd12:3456:789a::2", "::1", "fe80::1", "2001:4860:4860::8888",
+        "2001:db8::1", "::"}) {
+    EXPECT_FALSE(check(patchpanel::SetDnsRedirectionRuleRequest::USER, invalid))
+        << invalid;
+  }
+
+  // EXCLUDE_DESTINATION only allows the root-namespace system proxy loopback
+  // addresses.
+  EXPECT_TRUE(
+      check(patchpanel::SetDnsRedirectionRuleRequest::EXCLUDE_DESTINATION,
+            "127.0.0.2"));
+  EXPECT_TRUE(
+      check(patchpanel::SetDnsRedirectionRuleRequest::EXCLUDE_DESTINATION,
+            "fd64:ffff::2"));
+  for (std::string_view invalid :
+       {"127.0.0.3", "fd64:ffff::3", "127.0.0.1", "100.115.92.130",
+        "100.115.92.2", "8.8.8.8", "203.0.113.7", "192.168.1.1", "0.0.0.0",
+        "fd12:3456:789a::2", "::1", "fe80::1", "2001:4860:4860::8888",
+        "2001:db8::1", "::"}) {
+    EXPECT_FALSE(check(
+        patchpanel::SetDnsRedirectionRuleRequest::EXCLUDE_DESTINATION, invalid))
+        << invalid;
+  }
+
+  // DEFAULT and ARC accept non-zero IPv4 (exact guest host-IPv4 matching is
+  // enforced in Manager::IsValidDnsRedirectionRule) and IPv6 link-local
+  // addresses (fe80::/64).
+  for (const auto type : {patchpanel::SetDnsRedirectionRuleRequest::DEFAULT,
+                          patchpanel::SetDnsRedirectionRuleRequest::ARC}) {
+    EXPECT_TRUE(check(type, "100.115.92.2"));
+    EXPECT_TRUE(check(type, "100.115.92.25"));
+    EXPECT_TRUE(check(type, "fe80::1"));
+    for (std::string_view invalid :
+         {"0.0.0.0", "::", "::1", "fd64:ffff::2", "fd64:ffff::3",
+          "fd12:3456:789a::2", "2001:4860:4860::8888", "2001:db8::1",
+          "fe80:0:0:1::1"}) {
+      EXPECT_FALSE(check(type, invalid)) << invalid;
+    }
+  }
+
+  EXPECT_FALSE(
+      check(patchpanel::SetDnsRedirectionRuleRequest::INVALID_RULE_TYPE,
+            "127.0.0.3"));
+  EXPECT_FALSE(
+      check(patchpanel::SetDnsRedirectionRuleRequest::INVALID_RULE_TYPE,
+            "fd64:ffff::2"));
+}
+
+TEST_F(DatapathTest, StartDnsRedirection_RejectsInvalidProxyAddress) {
+  runner_.ExpectNoCallIptables();
+
+  DnsRedirectionRule invalid_user_external = {
+      .type = patchpanel::SetDnsRedirectionRuleRequest::USER,
+      .input_ifname = "",
+      .proxy_address = *net_base::IPAddress::CreateFromString("203.0.113.7"),
+  };
+  DnsRedirectionRule invalid_user_legacy_netns = {
+      .type = patchpanel::SetDnsRedirectionRuleRequest::USER,
+      .input_ifname = "",
+      .proxy_address = *net_base::IPAddress::CreateFromString("100.115.92.130"),
+  };
+  DnsRedirectionRule invalid_user_system_addr = {
+      .type = patchpanel::SetDnsRedirectionRuleRequest::USER,
+      .input_ifname = "",
+      .proxy_address = net_base::IPAddress(kDnsProxySystemIPv4Address),
+  };
+  DnsRedirectionRule invalid_exclude_external = {
+      .type = patchpanel::SetDnsRedirectionRuleRequest::EXCLUDE_DESTINATION,
+      .input_ifname = "",
+      .proxy_address = *net_base::IPAddress::CreateFromString("2001:db8::1"),
+  };
+  DnsRedirectionRule invalid_exclude_default_addr = {
+      .type = patchpanel::SetDnsRedirectionRuleRequest::EXCLUDE_DESTINATION,
+      .input_ifname = "",
+      .proxy_address = net_base::IPAddress(kDnsProxyDefaultIPv6Address),
+  };
+  DnsRedirectionRule invalid_default_external_v6 = {
+      .type = patchpanel::SetDnsRedirectionRuleRequest::DEFAULT,
+      .input_ifname = "vmtap0",
+      .proxy_address = *net_base::IPAddress::CreateFromString("2001:db8::1"),
+  };
+  DnsRedirectionRule invalid_default_zero_v4 = {
+      .type = patchpanel::SetDnsRedirectionRuleRequest::DEFAULT,
+      .input_ifname = "vmtap0",
+      .proxy_address = *net_base::IPAddress::CreateFromString("0.0.0.0"),
+  };
+  DnsRedirectionRule invalid_arc_external_v6 = {
+      .type = patchpanel::SetDnsRedirectionRuleRequest::ARC,
+      .input_ifname = "arc_wlan0",
+      .proxy_address = *net_base::IPAddress::CreateFromString("2001:db8::1"),
+  };
+
+  EXPECT_FALSE(datapath_->StartDnsRedirection(invalid_user_external));
+  EXPECT_FALSE(datapath_->StartDnsRedirection(invalid_user_legacy_netns));
+  EXPECT_FALSE(datapath_->StartDnsRedirection(invalid_user_system_addr));
+  EXPECT_FALSE(datapath_->StartDnsRedirection(invalid_exclude_external));
+  EXPECT_FALSE(datapath_->StartDnsRedirection(invalid_exclude_default_addr));
+  EXPECT_FALSE(datapath_->StartDnsRedirection(invalid_default_external_v6));
+  EXPECT_FALSE(datapath_->StartDnsRedirection(invalid_default_zero_v4));
+  EXPECT_FALSE(datapath_->StartDnsRedirection(invalid_arc_external_v6));
 }
 
 TEST_F(DatapathTest, StopDnsRedirection_Default) {
@@ -1426,11 +1564,11 @@ TEST_F(DatapathTest, StopDnsRedirection_Default) {
   runner_.ExpectCallIptables(
       IpFamily::kIPv6,
       "nat -D redirect_default_dns -i vmtap0 -p udp --dport 53 -j "
-      "DNAT --to-destination ::1 -w");
+      "DNAT --to-destination fe80::1 -w");
   runner_.ExpectCallIptables(
       IpFamily::kIPv6,
       "nat -D redirect_default_dns -i vmtap0 -p tcp --dport 53 -j "
-      "DNAT --to-destination ::1 -w");
+      "DNAT --to-destination fe80::1 -w");
   runner_.ExpectCallIptables(
       IpFamily::kIPv6,
       "filter -D ingress_dns_proxy -p udp --dport 53 -i vmtap0 -j "
@@ -1464,7 +1602,7 @@ TEST_F(DatapathTest, StopDnsRedirection_Default) {
   DnsRedirectionRule rule6 = {
       .type = patchpanel::SetDnsRedirectionRuleRequest::DEFAULT,
       .input_ifname = "vmtap0",
-      .proxy_address = *net_base::IPAddress::CreateFromString("::1"),
+      .proxy_address = *net_base::IPAddress::CreateFromString("fe80::1"),
   };
 
   datapath_->StopDnsRedirection(rule4);
@@ -1475,32 +1613,41 @@ TEST_F(DatapathTest, StopDnsRedirection_User) {
   runner_.ExpectCallIptables(
       IpFamily::kIPv4,
       "nat -D redirect_user_dns -p udp --dport 53 -j DNAT "
-      "--to-destination 100.115.92.130 -w");
+      "--to-destination 127.0.0.3 -w");
   runner_.ExpectCallIptables(
       IpFamily::kIPv4,
       "nat -D redirect_user_dns -p tcp --dport 53 -j DNAT "
-      "--to-destination 100.115.92.130 -w");
+      "--to-destination 127.0.0.3 -w");
   runner_.ExpectCallIptables(
       IpFamily::kIPv4,
-      "filter -D accept_egress_to_dns_proxy -d 100.115.92.130 -j "
-      "ACCEPT -w");
+      "filter -D accept_egress_to_dns_proxy -p udp -d 127.0.0.3 --dport "
+      "53 -j ACCEPT -w");
+  runner_.ExpectCallIptables(
+      IpFamily::kIPv4,
+      "filter -D accept_egress_to_dns_proxy -p tcp -d 127.0.0.3 --dport "
+      "53 -j ACCEPT -w");
 
   runner_.ExpectCallIptables(
       IpFamily::kIPv6,
       "nat -D redirect_user_dns -p udp --dport 53 -j DNAT "
-      "--to-destination ::1 -w");
+      "--to-destination fd64:ffff::3 -w");
   runner_.ExpectCallIptables(
       IpFamily::kIPv6,
       "nat -D redirect_user_dns -p tcp --dport 53 -j DNAT "
-      "--to-destination ::1 -w");
+      "--to-destination fd64:ffff::3 -w");
   runner_.ExpectCallIptables(
       IpFamily::kIPv6,
-      "filter -D accept_egress_to_dns_proxy -d ::1 -j ACCEPT -w");
+      "filter -D accept_egress_to_dns_proxy -p udp -d fd64:ffff::3 --dport 53 "
+      "-j ACCEPT -w");
+  runner_.ExpectCallIptables(
+      IpFamily::kIPv6,
+      "filter -D accept_egress_to_dns_proxy -p tcp -d fd64:ffff::3 --dport 53 "
+      "-j ACCEPT -w");
 
   DnsRedirectionRule rule4 = {
       .type = patchpanel::SetDnsRedirectionRuleRequest::USER,
       .input_ifname = "",
-      .proxy_address = *net_base::IPAddress::CreateFromString("100.115.92.130"),
+      .proxy_address = net_base::IPAddress(kDnsProxyDefaultIPv4Address),
       .nameservers = {*net_base::IPAddress::CreateFromString("8.8.8.8"),
                       *net_base::IPAddress::CreateFromString("8.4.8.4"),
                       *net_base::IPAddress::CreateFromString("1.1.1.1")},
@@ -1508,7 +1655,7 @@ TEST_F(DatapathTest, StopDnsRedirection_User) {
   DnsRedirectionRule rule6 = {
       .type = patchpanel::SetDnsRedirectionRuleRequest::USER,
       .input_ifname = "",
-      .proxy_address = *net_base::IPAddress::CreateFromString("::1"),
+      .proxy_address = net_base::IPAddress(kDnsProxyDefaultIPv6Address),
       .nameservers =
           {*net_base::IPAddress::CreateFromString("2001:4860:4860::8888"),
            *net_base::IPAddress::CreateFromString("2001:4860:4860::8844")},
@@ -1521,25 +1668,36 @@ TEST_F(DatapathTest, StopDnsRedirection_User) {
 TEST_F(DatapathTest, StopDnsRedirection_ExcludeDestination) {
   runner_.ExpectCallIptables(
       IpFamily::kIPv4,
-      "nat -D redirect_user_dns -p udp ! -d 100.115.92.130 --dport "
+      "nat -D redirect_user_dns -p udp ! -d 127.0.0.2 --dport "
       "53 -j RETURN -w");
   runner_.ExpectCallIptables(
       IpFamily::kIPv4,
-      "nat -D redirect_user_dns -p tcp ! -d 100.115.92.130 --dport "
+      "nat -D redirect_user_dns -p tcp ! -d 127.0.0.2 --dport "
       "53 -j RETURN -w");
   runner_.ExpectCallIptables(
       IpFamily::kIPv4,
-      "filter -D accept_egress_to_dns_proxy -d 100.115.92.130 -j "
-      "ACCEPT -w");
+      "filter -D accept_egress_to_dns_proxy -p udp -d 127.0.0.2 --dport "
+      "53 -j ACCEPT -w");
+  runner_.ExpectCallIptables(
+      IpFamily::kIPv4,
+      "filter -D accept_egress_to_dns_proxy -p tcp -d 127.0.0.2 --dport "
+      "53 -j ACCEPT -w");
   runner_.ExpectCallIptables(
       IpFamily::kIPv6,
-      "nat -D redirect_user_dns -p udp ! -d ::1 --dport 53 -j RETURN -w");
+      "nat -D redirect_user_dns -p udp ! -d fd64:ffff::2 --dport 53 -j RETURN "
+      "-w");
   runner_.ExpectCallIptables(
       IpFamily::kIPv6,
-      "nat -D redirect_user_dns -p tcp ! -d ::1 --dport 53 -j RETURN -w");
+      "nat -D redirect_user_dns -p tcp ! -d fd64:ffff::2 --dport 53 -j RETURN "
+      "-w");
   runner_.ExpectCallIptables(
       IpFamily::kIPv6,
-      "filter -D accept_egress_to_dns_proxy -d ::1 -j ACCEPT -w");
+      "filter -D accept_egress_to_dns_proxy -p udp -d fd64:ffff::2 --dport 53 "
+      "-j ACCEPT -w");
+  runner_.ExpectCallIptables(
+      IpFamily::kIPv6,
+      "filter -D accept_egress_to_dns_proxy -p tcp -d fd64:ffff::2 --dport 53 "
+      "-j ACCEPT -w");
 
   runner_.ExpectCallIptables(IpFamily::kDual,
                              "nat -D OUTPUT -m mark --mark "
@@ -1548,12 +1706,12 @@ TEST_F(DatapathTest, StopDnsRedirection_ExcludeDestination) {
   DnsRedirectionRule rule4 = {
       .type = patchpanel::SetDnsRedirectionRuleRequest::EXCLUDE_DESTINATION,
       .input_ifname = "",
-      .proxy_address = *net_base::IPAddress::CreateFromString("100.115.92.130"),
+      .proxy_address = net_base::IPAddress(kDnsProxySystemIPv4Address),
   };
   DnsRedirectionRule rule6 = {
       .type = patchpanel::SetDnsRedirectionRuleRequest::EXCLUDE_DESTINATION,
       .input_ifname = "",
-      .proxy_address = *net_base::IPAddress::CreateFromString("::1"),
+      .proxy_address = net_base::IPAddress(kDnsProxySystemIPv6Address),
   };
 
   datapath_->StopDnsRedirection(rule4);

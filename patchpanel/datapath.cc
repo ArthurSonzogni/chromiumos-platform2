@@ -814,7 +814,35 @@ bool Datapath::ModifyDnsProxyDNAT(IpFamily family,
   return success;
 }
 
+// static
+bool Datapath::IsValidDnsProxyAddress(
+    patchpanel::SetDnsRedirectionRuleRequest::RuleType type,
+    const net_base::IPAddress& addr) {
+  switch (type) {
+    case patchpanel::SetDnsRedirectionRuleRequest::USER:
+      return addr == net_base::IPAddress(kDnsProxyDefaultIPv4Address) ||
+             addr == net_base::IPAddress(kDnsProxyDefaultIPv6Address);
+    case patchpanel::SetDnsRedirectionRuleRequest::EXCLUDE_DESTINATION:
+      return addr == net_base::IPAddress(kDnsProxySystemIPv4Address) ||
+             addr == net_base::IPAddress(kDnsProxySystemIPv6Address);
+    case patchpanel::SetDnsRedirectionRuleRequest::DEFAULT:
+    case patchpanel::SetDnsRedirectionRuleRequest::ARC:
+      // Guest IPv4 proxy addresses are validated against the active virtual
+      // device's host IPv4 address in Manager::IsValidDnsRedirectionRule.
+      return addr.GetFamily() == net_base::IPFamily::kIPv4
+                 ? !addr.IsZero()
+                 : addr.IsIPv6LinkLocal();
+    default:
+      return false;
+  }
+}
+
 bool Datapath::StartDnsRedirection(const DnsRedirectionRule& rule) {
+  if (!IsValidDnsProxyAddress(rule.type, rule.proxy_address)) {
+    LOG(ERROR) << "Invalid DNS proxy address in rule: " << rule;
+    return false;
+  }
+
   auto batch_mode = process_runner_->AcquireIptablesBatchMode();
 
   const IpFamily family = ConvertIpFamily(rule.proxy_address.GetFamily());
@@ -1298,10 +1326,19 @@ bool Datapath::ModifyRedirectDnsJumpRule(IpFamily family,
 bool Datapath::ModifyDnsProxyAcceptRule(IpFamily family,
                                         const DnsRedirectionRule& rule,
                                         Iptables::Command op) {
+  bool success = true;
   std::string proxy_addr = rule.proxy_address.ToString();
-  std::vector<std::string_view> args = {"-d", proxy_addr, "-j", "ACCEPT", "-w"};
-  return ModifyIptables(family, Iptables::Table::kFilter, op,
-                        kAcceptEgressToDnsProxyChain, args);
+  for (const auto& protocol : {"udp", "tcp"}) {
+    std::vector<std::string_view> args = {
+        "-p", protocol, "-d", proxy_addr, "--dport", kDefaultDnsPort,
+        "-j", "ACCEPT", "-w",
+    };
+    if (!ModifyIptables(family, Iptables::Table::kFilter, op,
+                        kAcceptEgressToDnsProxyChain, args)) {
+      success = false;
+    }
+  }
+  return success;
 }
 
 bool Datapath::ModifyConnectNamespaceSkipVpnRule(Iptables::Command op,
