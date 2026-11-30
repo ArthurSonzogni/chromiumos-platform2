@@ -27,6 +27,7 @@
 #include <sane/sane.h>
 
 #include "lorgnette/enums.h"
+#include "lorgnette/firewall_manager.h"
 #include "lorgnette/sane_client_fake.h"
 #include "lorgnette/sane_device_fake.h"
 #include "lorgnette/test_util.h"
@@ -87,9 +88,11 @@ class ManagerTest : public testing::Test {
  protected:
   ManagerTest()
       : sane_client_(new SaneClientFake()),
+        firewall_manager_(""),
         manager_(base::RepeatingCallback<void(base::TimeDelta)>(),
                  sane_client_.get()),
         metrics_library_(new MetricsLibraryMock) {
+    manager_.SetFirewallManager(&firewall_manager_);
     manager_.metrics_library_.reset(metrics_library_);
     manager_.SetProgressSignalInterval(base::Seconds(0));
   }
@@ -224,6 +227,7 @@ class ManagerTest : public testing::Test {
   std::vector<ScanStatusChangedSignal> signals_;
 
   std::unique_ptr<SaneClientFake> sane_client_;
+  FirewallManager firewall_manager_;
   Manager manager_;
   MetricsLibraryMock* metrics_library_;  // Owned by manager_.
   base::ScopedTempDir temp_dir_;

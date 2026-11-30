@@ -159,6 +159,7 @@ Manager::Manager(
     SaneClient* sane_client)
     : activity_callback_(activity_callback),
       metrics_library_(new MetricsLibrary()),
+      firewall_manager_(nullptr),
       sane_client_(sane_client),
       progress_signal_interval_(kDefaultProgressSignalInterval) {}
 
@@ -342,8 +343,10 @@ bool Manager::GetScannerCapabilities(brillo::ErrorPtr* error,
     return false;
   }
 
-  std::unique_ptr<PortToken> token =
-      firewall_manager_->RequestPortAccessIfNeeded(device_name);
+  std::unique_ptr<PortToken> token;
+  if (firewall_manager_) {
+    token = firewall_manager_->RequestPortAccessIfNeeded(device_name);
+  }
   std::unique_ptr<SaneDevice> device =
       sane_client_->ConnectToDevice(error, nullptr, device_name);
   if (!device) {
@@ -667,8 +670,10 @@ bool Manager::StartScanInternal(brillo::ErrorPtr* error,
     return false;
   }
 
-  std::unique_ptr<PortToken> token =
-      firewall_manager_->RequestPortAccessIfNeeded(request.device_name());
+  std::unique_ptr<PortToken> token;
+  if (firewall_manager_) {
+    token = firewall_manager_->RequestPortAccessIfNeeded(request.device_name());
+  }
 
   // If ConnectToDevice() fails without updating |status|, |status| will be
   // converted to an unknown failure mode.
