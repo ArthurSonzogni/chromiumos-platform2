@@ -522,4 +522,28 @@ TEST_F(ModemQrtrTest, Sgp22V25EnabledFlagPropagation) {
   v25_modem.reset();
 }
 
+TEST_F(ModemQrtrTest, RestoreActiveSlotWithoutStoredSlotRunsCallback) {
+  auto fresh_socket = std::make_unique<MockSocketQrtr>();
+  MockSocketQrtr* fresh_socket_ptr = fresh_socket.get();
+  auto fresh_mm_proxy = std::make_unique<FakeModemManagerProxy>();
+  auto fresh_modem =
+      ModemQrtr::Create(std::move(fresh_socket), nullptr, &executor_,
+                        std::move(fresh_mm_proxy), /*sgp22_v25_enabled=*/false);
+  ASSERT_NE(fresh_modem, nullptr);
+
+  int err = kModemSuccess;
+  bool called = false;
+  fresh_modem->RestoreActiveSlot(base::BindOnce(
+      [](bool* was_called, int* out_err, int result) {
+        *was_called = true;
+        *out_err = result;
+      },
+      &called, &err));
+  EXPECT_TRUE(called);
+  EXPECT_EQ(err, kModemMessageProcessingError);
+
+  EXPECT_CALL(*fresh_socket_ptr, Close());
+  fresh_modem.reset();
+}
+
 }  // namespace hermes

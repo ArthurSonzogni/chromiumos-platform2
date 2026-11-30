@@ -158,6 +158,9 @@ void ModemQrtr::RestoreActiveSlot(ResultCallback cb) {
   LOG(INFO) << __func__;
   if (!stored_active_slot_) {
     LOG(ERROR) << "Attempted to restore active slot when none was stored";
+    if (cb) {
+      std::move(cb).Run(kModemMessageProcessingError);
+    }
     return;
   }
   tx_queue_.push_back({std::make_unique<SwitchSlotTxInfo>(
