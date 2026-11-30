@@ -38,7 +38,9 @@ read: 1
 # Driver type 0xec = CROS_EC_DEV_IOC_V2
 # (New ioctl format, used by ChromeOS 4.4 or later as well as upstream 4.0+)
 # Please refer to src/platform/ec/util/cros_ec_dev.h for more info.
-ioctl: arg1 == 0xc0283a00 || arg1 == 0xc108ec01 || arg1 == 0xc014ec00
+# TCGETS / TCGETS2 are used by Rust env_logger::init() calling isatty(2).
+ioctl: arg1 == 0xc0283a00 || arg1 == 0xc108ec01 || arg1 == 0xc014ec00 || \
+       arg1 == TCGETS || arg1 == TCGETS2
 brk: 1
 rt_sigaction: 1
 faccessat: 1
@@ -57,3 +59,12 @@ connect: 1
 lseek: 1
 clock_gettime: 1
 gettimeofday: 1
+# Rust std runtime / env_logger syscalls for ectool.rust.
+ppoll: 1
+sigaltstack: 1
+sched_getaffinity: 1
+gettid: 1
+getrandom: arg2 in ~GRND_RANDOM
+pread64: 1
+statx: 1
+futex: 1
