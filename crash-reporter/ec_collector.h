@@ -53,7 +53,6 @@ class ECCollector : public CrashCollector {
   friend class ECCollectorTest;
 
   base::FilePath debugfs_path_;
-  base::FilePath libfs_path_;
 
   // Fetch panic log from  EC.
   // Returns a string dump of the panic if available, nullopt otherwise.

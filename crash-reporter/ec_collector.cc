@@ -34,8 +34,6 @@ namespace {
 const char kECDebugFSPath[] = "/sys/kernel/debug/cros_ec/";
 const char kECPanicInfo[] = "panicinfo";
 const char kECExecName[] = "embedded-controller";
-const char kECLibFSPath[] = "/var/spool/cros_ec/";
-const char kECCoredump[] = "coredump";
 
 }  // namespace
 
@@ -44,8 +42,7 @@ ECCollector::ECCollector(
         base::RefCountedData<std::unique_ptr<MetricsLibraryInterface>>>&
         metrics_lib)
     : CrashCollector(CrashReporterCollector::kEC, metrics_lib),
-      debugfs_path_(kECDebugFSPath),
-      libfs_path_(kECLibFSPath) {}
+      debugfs_path_(kECDebugFSPath) {}
 
 ECCollector::~ECCollector() {}
 
@@ -103,8 +100,6 @@ bool ECCollector::Collect(bool use_saved_lsb) {
       StringPrintf("%s.eccrash", dump_basename.c_str()));
   FilePath log_path = root_crash_directory.Append(
       StringPrintf("%s.log", dump_basename.c_str()));
-  FilePath coredump_gz_path = root_crash_directory.Append(
-      StringPrintf("%s.coredump.gz", dump_basename.c_str()));
   FilePath panic_log_path = root_crash_directory.Append(
       StringPrintf("%s.panic.log", dump_basename.c_str()));
 
@@ -115,39 +110,6 @@ bool ECCollector::Collect(bool use_saved_lsb) {
     PLOG(ERROR) << "Failed to write EC register dump to "
                 << ec_crash_path.value().c_str();
     return true;
-  }
-
-  // Check for associated EC coredump
-  FilePath coredump_path = libfs_path_.Append(kECCoredump);
-  FilePath coredump_panicinfo_path = libfs_path_.Append(kECPanicInfo);
-  std::string coredump_data;
-  std::string coredump_panicinfo_data;
-  if (base::PathExists(coredump_path) &&
-      base::PathExists(coredump_panicinfo_path) &&
-      base::ReadFileToString(coredump_panicinfo_path,
-                             &coredump_panicinfo_data) &&
-      base::ReadFileToString(coredump_path, &coredump_data)) {
-    // Compare the coredump panicinfo with the recent crash panicinfo. Ignore
-    // PANIC_DATA_FLAGS_BYTE since the flags will differ depending on when
-    // the panicinfo is read. If they do not match then the coredump is not
-    // associated with the most recent EC crash and should be ignored.
-    if (coredump_panicinfo_data.length() != panicinfo_len ||
-        memcmp(coredump_panicinfo_data.data(), panicinfo_data,
-               PANIC_DATA_FLAGS_BYTE) ||
-        memcmp(coredump_panicinfo_data.data() + PANIC_DATA_FLAGS_BYTE + 1,
-               panicinfo_data + PANIC_DATA_FLAGS_BYTE + 1,
-               panicinfo_len - PANIC_DATA_FLAGS_BYTE - 1)) {
-      LOG(WARNING) << "Coredump panicinfo does not match recent crash panicinfo"
-                      ", ignoring coredump.";
-    } else {
-      if (WriteNewCompressedFile(coredump_gz_path, coredump_data.c_str(),
-                                 coredump_data.size())) {
-        AddCrashMetaUploadFile("coredump", coredump_gz_path.BaseName().value());
-      } else {
-        LOG(ERROR) << "Failed to write EC coredump to "
-                   << coredump_path.value().c_str();
-      }
-    }
   }
 
   // Fetch EC panic log and append to report if it exists
