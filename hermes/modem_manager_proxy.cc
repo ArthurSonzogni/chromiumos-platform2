@@ -133,7 +133,10 @@ void ModemManagerProxy::OnInterfaceRemoved(
   LOG(INFO) << "Clearing modem proxy for "
             << modem_proxy_->GetObjectPath().value();
   modem_proxy_.reset();
-  pending_inhibit_cb_.Reset();
+  inhibit_timeout_cb_.Cancel();
+  if (pending_inhibit_cb_) {
+    std::move(pending_inhibit_cb_).Run(kModemManagerError);
+  }
 }
 
 void ModemManagerProxy::OnNewModemDetected(dbus::ObjectPath object_path) {
@@ -146,6 +149,17 @@ void ModemManagerProxy::OnNewModemDetected(dbus::ObjectPath object_path) {
     LOG(INFO) << "Already tracking " << modem_proxy_->GetObjectPath().value()
               << ". Ignoring " << object_path.value();
     return;
+  }
+  if (modem_proxy_) {
+    modem_proxy_.reset();
+    inhibit_timeout_cb_.Cancel();
+    if (pending_inhibit_cb_) {
+      auto weak_this = weak_factory_.GetWeakPtr();
+      std::move(pending_inhibit_cb_).Run(kModemManagerError);
+      if (!weak_this) {
+        return;
+      }
+    }
   }
   modem_appeared_ = true;
   modem_proxy_ = std::make_unique<org::freedesktop::ModemManager1::ModemProxy>(
@@ -171,7 +185,9 @@ void ModemManagerProxy::OnPropertiesChanged(
 
   if (prop == MM_MODEM_PROPERTY_STATE && pending_inhibit_cb_ &&
       IsModemSafeToInhibit()) {
-    std::move(pending_inhibit_cb_).Run();
+    inhibit_timeout_cb_.Cancel();
+    InhibitDeviceInternal(/*inhibit=*/true, /*allow_wait=*/false,
+                          std::move(pending_inhibit_cb_));
     return;
   }
 
@@ -252,6 +268,12 @@ void ModemManagerProxy::WaitForModemAndInhibit(ResultCallback cb) {
 }
 
 void ModemManagerProxy::InhibitDevice(bool inhibit, ResultCallback cb) {
+  InhibitDeviceInternal(inhibit, /*allow_wait=*/true, std::move(cb));
+}
+
+void ModemManagerProxy::InhibitDeviceInternal(bool inhibit,
+                                              bool allow_wait,
+                                              ResultCallback cb) {
   LOG(INFO) << __func__ << ": inhibit = " << inhibit;
   if (!inhibit && !inhibited_uid_.has_value()) {
     LOG(ERROR) << "No inhibited device found.";
@@ -265,17 +287,19 @@ void ModemManagerProxy::InhibitDevice(bool inhibit, ResultCallback cb) {
     return;
   }
 
-  if (inhibit && !IsModemSafeToInhibit()) {
+  if (inhibit && pending_inhibit_cb_) {
+    LOG(ERROR) << __func__ << ": Inhibit already pending.";
+    std::move(cb).Run(kModemManagerError);
+    return;
+  }
+
+  if (inhibit && allow_wait && !IsModemSafeToInhibit()) {
     LOG(INFO) << "Waiting for modem to become safe to inhibit";
-    auto [cb1, cb2] = base::SplitOnceCallback(std::move(cb));
-    pending_inhibit_cb_ =
-        base::BindOnce(&ModemManagerProxy::InhibitDevice,
-                       weak_factory_.GetWeakPtr(), inhibit, std::move(cb1));
+    pending_inhibit_cb_ = std::move(cb);
+    inhibit_timeout_cb_.Reset(base::BindOnce(&ModemManagerProxy::InhibitTimeout,
+                                             weak_factory_.GetWeakPtr()));
     base::SequencedTaskRunner::GetCurrentDefault()->PostDelayedTask(
-        FROM_HERE,
-        base::BindOnce(&ModemManagerProxy::InhibitTimeout,
-                       weak_factory_.GetWeakPtr(), std::move(cb2)),
-        kInhibitTimeout);
+        FROM_HERE, inhibit_timeout_cb_.callback(), kInhibitTimeout);
     return;
   }
 
@@ -305,14 +329,16 @@ void ModemManagerProxy::InhibitDevice(bool inhibit, ResultCallback cb) {
   }
 }
 
-void ModemManagerProxy::InhibitTimeout(ResultCallback cb) {
-  if (pending_inhibit_cb_ && !IsModemSafeToInhibit()) {
+void ModemManagerProxy::InhibitTimeout() {
+  if (!pending_inhibit_cb_) {
+    return;
+  }
+  ResultCallback cb = std::move(pending_inhibit_cb_);
+  if (!IsModemSafeToInhibit()) {
     std::move(cb).Run(kModemManagerError);
     return;
   }
-  if (pending_inhibit_cb_) {
-    std::move(pending_inhibit_cb_).Run();
-  }
+  InhibitDeviceInternal(/*inhibit=*/true, /*allow_wait=*/false, std::move(cb));
 }
 
 void ModemManagerProxy::OnInhibitSuccess(bool inhibit,

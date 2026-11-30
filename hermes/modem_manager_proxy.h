@@ -65,10 +65,11 @@ class ModemManagerProxy : public ModemManagerProxyInterface {
   void Uninhibit();
   bool IsModemSafeToInhibit();
   void InhibitDevice(bool inhibit, ResultCallback cb);
+  void InhibitDeviceInternal(bool inhibit, bool allow_wait, ResultCallback cb);
   void OnInhibitSuccess(bool inhibit,
                         std::basic_string<char> uid,
                         ResultCallback cb);
-  void InhibitTimeout(ResultCallback cb);
+  void InhibitTimeout();
 
   scoped_refptr<dbus::Bus> bus_;
   std::unique_ptr<org::freedesktop::DBus::ObjectManagerProxy>
@@ -85,7 +86,8 @@ class ModemManagerProxy : public ModemManagerProxyInterface {
 
   std::optional<std::basic_string<char>> inhibited_uid_;
   base::CancelableOnceClosure uninhibit_cb_;
-  base::OnceClosure pending_inhibit_cb_;
+  base::CancelableOnceClosure inhibit_timeout_cb_;
+  ResultCallback pending_inhibit_cb_;
 
   base::WeakPtrFactory<ModemManagerProxy> weak_factory_;
 };
