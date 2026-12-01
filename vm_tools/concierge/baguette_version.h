@@ -11,9 +11,9 @@
 // URL when new images are available.
 
 // clang-format off
-constexpr char kBaguetteVersion[] = "2026-11-30-000122_e22e5a7f81db3fd7f7e4422954d1c2bfcc81c894";  // NOLINT
-constexpr char kBaguetteSHA256X86[] = "2f6669cfbc4fbd9ecea05fcc0679bd83d689ff8d0553971071b927bf2a2bcf80";  // NOLINT
-constexpr char kBaguetteSHA256Arm[] = "fcf3281aded0fab06d548190705f567b5df0019ddb39d0206f4c6aa9b347aad8";  // NOLINT
+constexpr char kBaguetteVersion[] = "2026-12-01-000521_647353d80900d4f205ad87d738bb9962a4c5a970";  // NOLINT
+constexpr char kBaguetteSHA256X86[] = "33b68621f8620e3a7287ad6306e22958bd030f67fa21bd5d3c5333cbb7193f11";  // NOLINT
+constexpr char kBaguetteSHA256Arm[] = "a410a7e5eb3ddd89e8115b46ab06c7d670e12ef63d4284dc2771abf0c869558f";  // NOLINT
 // cpplint:enable
 
 #endif  // VM_TOOLS_CONCIERGE_BAGUETTE_VERSION_H_
