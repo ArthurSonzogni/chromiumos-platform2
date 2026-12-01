@@ -86,9 +86,10 @@ class ConntrackMonitor {
     ConntrackMonitor* monitor_;
   };
 
-  // Starts the conntrack monitor. Creates a base::FileDescriptorWatcher and add
-  // it to the current message loop. The types of conntrack events this monitor
-  // handles is set by |events|.
+  // Creates the conntrack monitor. The netlink socket and
+  // base::FileDescriptorWatcher are lazily started when the first listener is
+  // added and stopped when the last listener is removed. The types of conntrack
+  // events this monitor handles is set by |events|.
   explicit ConntrackMonitor(
       base::span<const EventType> events,
       std::unique_ptr<net_base::SocketFactory> socket_factory =
@@ -101,8 +102,13 @@ class ConntrackMonitor {
   // Checks if |sock_| is null, only for testing purpose.
   bool IsSocketNullForTesting() const { return sock_ == nullptr; }
 
-  // Adds an conntrack event listener to the list of entities that will
-  // be notified of conntrack events.
+  // Adds a conntrack event listener to the list of entities that will be
+  // notified of conntrack events, lazily opening the netlink socket if this is
+  // the first listener. Returns nullptr if none of |events| are handled by this
+  // monitor or if opening the netlink socket fails. It is safe for |callback|
+  // to destroy the returned Listener synchronously (including the last
+  // remaining listener, which closes the netlink socket immediately and skips
+  // dispatching any remaining events from the current datagram).
   virtual std::unique_ptr<Listener> AddListener(
       base::span<const EventType> events,
       const ConntrackEventHandler& callback);
@@ -120,11 +126,25 @@ class ConntrackMonitor {
   void DispatchEvent(const Event& msg);
 
  private:
+  // Opens the netlink socket and starts watching for conntrack events. Returns
+  // true if the socket is open (or was already open), or false on failure.
+  bool Start();
+
+  // Closes the netlink socket and stops watching for conntrack events.
+  void Stop();
+
+  // Removes |listener| from |listeners_| and stops the socket if no listeners
+  // remain.
+  void RemoveListener(Listener* listener);
+
   // Receives and parses buffer from socket when socket is readable, and
   // notifies registered handlers of conntrack table updates.
   void OnSocketReadable();
 
-  // The netlink socket used to get conntrack events.
+  // Factory used to lazily create the netlink socket when listeners exist.
+  std::unique_ptr<net_base::SocketFactory> socket_factory_;
+  // The netlink socket used to get conntrack events. Only open while
+  // |listeners_| is non-empty.
   std::unique_ptr<net_base::Socket> sock_;
   // List of callbacks that listen to conntrack table socket connection
   // changes.
@@ -133,9 +153,8 @@ class ConntrackMonitor {
   // List of listeners for conntrack table socket connection changes.
   base::ObserverList<Listener> listeners_;
 
-  // Bit mask for event types handled by this monitor, this value is by set
-  // by caller when `Start()` is called. Listeners can only listen to events
-  // this monior handles.
+  // Bit mask for event types handled by this monitor, set in the constructor.
+  // Listeners can only listen to events this monitor handles.
   uint8_t event_mask_;
 
   base::WeakPtrFactory<ConntrackMonitor> weak_factory_{this};

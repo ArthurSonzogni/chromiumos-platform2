@@ -12,6 +12,7 @@
 #include <memory>
 #include <utility>
 
+#include <base/containers/span.h>
 #include <base/files/file_util.h>
 #include <base/files/scoped_file.h>
 #include <base/test/task_environment.h>
@@ -378,6 +379,11 @@ constexpr uint8_t kEventBuf2[] = {
     6,   0,   0,   0,   0,   0,
 };
 
+// Actual netlink message lengths (nlmsghdr::nlmsg_len) of kEventBuf1 and
+// kEventBuf2, excluding trailing zero/stale bytes in the captured buffers.
+constexpr size_t kEvent1Len = 252;
+constexpr size_t kEvent2Len = 156;
+
 const ConntrackMonitor::Event kEvent1 = ConntrackMonitor::Event{
     .src = *net_base::IPAddress::CreateFromString(
         "2401:fa00:480:ee08:f4e9:18ae:8cae:1721"),
@@ -461,6 +467,157 @@ TEST_F(ConntrackMonitorTest, Start) {
       }));
 
   auto socket_factory = std::make_unique<net_base::MockSocketFactory>();
+  auto* socket_factory_ptr = socket_factory.get();
+  EXPECT_CALL(*socket_factory_ptr, CreateNetlink).Times(0);
+
+  conntrack_monitor_ =
+      std::make_unique<ConntrackMonitor>(kEventType, std::move(socket_factory));
+  EXPECT_TRUE(conntrack_monitor_->IsSocketNullForTesting());
+  testing::Mock::VerifyAndClearExpectations(socket_factory_ptr);
+
+  EXPECT_CALL(*socket_factory_ptr,
+              CreateNetlink(NETLINK_NETFILTER, kNewEventBitMask, _))
+      .WillOnce(Return(std::move(socket)));
+
+  MockCallback event_cb;
+  auto listener = conntrack_monitor_->AddListener(
+      kEventType, base::BindRepeating(&MockCallback::OnConntrackEventReceived,
+                                      base::Unretained(&event_cb)));
+  EXPECT_FALSE(conntrack_monitor_->IsSocketNullForTesting());
+  EXPECT_CALL(event_cb, OnConntrackEventReceived(IsConntrackEvent(kEvent1)));
+  EXPECT_CALL(event_cb, OnConntrackEventReceived(IsConntrackEvent(kEvent2)));
+  // Write a message to fill buffer and trigger file descriptor watcher.
+  ASSERT_TRUE(base::WriteFileDescriptor(write_fd_.get(), kEventBuf1));
+  ASSERT_TRUE(base::WriteFileDescriptor(write_fd_.get(), kEventBuf2));
+  task_environment_.RunUntilIdle();
+
+  listener.reset();
+  EXPECT_TRUE(conntrack_monitor_->IsSocketNullForTesting());
+}
+
+TEST_F(ConntrackMonitorTest, CreateSocketIsNull) {
+  auto socket_factory = std::make_unique<net_base::MockSocketFactory>();
+  auto* socket_factory_ptr = socket_factory.get();
+  EXPECT_CALL(*socket_factory_ptr, CreateNetlink).Times(0);
+
+  conntrack_monitor_ =
+      std::make_unique<ConntrackMonitor>(kEventType, std::move(socket_factory));
+  EXPECT_TRUE(conntrack_monitor_->IsSocketNullForTesting());
+  testing::Mock::VerifyAndClearExpectations(socket_factory_ptr);
+
+  EXPECT_CALL(*socket_factory_ptr,
+              CreateNetlink(NETLINK_NETFILTER, kNewEventBitMask, _))
+      .WillOnce(Return(nullptr));
+
+  MockCallback event_cb;
+  auto listener = conntrack_monitor_->AddListener(
+      kEventType, base::BindRepeating(&MockCallback::OnConntrackEventReceived,
+                                      base::Unretained(&event_cb)));
+  EXPECT_EQ(listener, nullptr);
+  EXPECT_TRUE(conntrack_monitor_->IsSocketNullForTesting());
+  testing::Mock::VerifyAndClearExpectations(socket_factory_ptr);
+
+  // A subsequent AddListener() retries opening the socket and succeeds.
+  auto socket =
+      std::make_unique<net_base::MockSocket>(std::move(read_fd_), SOCK_RAW);
+  EXPECT_CALL(*socket_factory_ptr,
+              CreateNetlink(NETLINK_NETFILTER, kNewEventBitMask, _))
+      .WillOnce(Return(std::move(socket)));
+  listener = conntrack_monitor_->AddListener(
+      kEventType, base::BindRepeating(&MockCallback::OnConntrackEventReceived,
+                                      base::Unretained(&event_cb)));
+  EXPECT_NE(listener, nullptr);
+  EXPECT_FALSE(conntrack_monitor_->IsSocketNullForTesting());
+  listener.reset();
+  EXPECT_TRUE(conntrack_monitor_->IsSocketNullForTesting());
+}
+
+TEST_F(ConntrackMonitorTest, LazySubscribeAndUnsubscribe) {
+  int pipe1[2];
+  ASSERT_EQ(pipe(pipe1), 0);
+  base::ScopedFD read_fd1(pipe1[0]);
+  base::ScopedFD write_fd1(pipe1[1]);
+
+  auto socket1 =
+      std::make_unique<net_base::MockSocket>(std::move(read_fd1), SOCK_RAW);
+  auto socket2 =
+      std::make_unique<net_base::MockSocket>(std::move(read_fd_), SOCK_RAW);
+  EXPECT_CALL(*socket2, RecvMessage)
+      .WillOnce(testing::WithArg<0>([this](std::vector<uint8_t>* buf) {
+        buf->resize(kEvent1Len + kEvent2Len, 0);
+        EXPECT_TRUE(base::ReadFromFD(
+            read_fd(), base::as_writable_chars(base::span(*buf))));
+        return true;
+      }));
+
+  auto socket_factory = std::make_unique<net_base::MockSocketFactory>();
+  auto* socket_factory_ptr = socket_factory.get();
+  EXPECT_CALL(*socket_factory_ptr, CreateNetlink).Times(0);
+
+  conntrack_monitor_ =
+      std::make_unique<ConntrackMonitor>(kEventType, std::move(socket_factory));
+  EXPECT_TRUE(conntrack_monitor_->IsSocketNullForTesting());
+  testing::Mock::VerifyAndClearExpectations(socket_factory_ptr);
+
+  // First listener opens the socket; second listener reuses it.
+  EXPECT_CALL(*socket_factory_ptr,
+              CreateNetlink(NETLINK_NETFILTER, kNewEventBitMask, _))
+      .WillOnce(Return(std::move(socket1)));
+  MockCallback event_cb;
+  auto listener1 = conntrack_monitor_->AddListener(
+      kEventType, base::BindRepeating(&MockCallback::OnConntrackEventReceived,
+                                      base::Unretained(&event_cb)));
+  EXPECT_FALSE(conntrack_monitor_->IsSocketNullForTesting());
+
+  auto listener2 = conntrack_monitor_->AddListener(
+      kEventType, base::BindRepeating(&MockCallback::OnConntrackEventReceived,
+                                      base::Unretained(&event_cb)));
+  EXPECT_FALSE(conntrack_monitor_->IsSocketNullForTesting());
+  testing::Mock::VerifyAndClearExpectations(socket_factory_ptr);
+
+  // Removing one listener keeps the socket open; removing the last closes it.
+  listener1.reset();
+  EXPECT_FALSE(conntrack_monitor_->IsSocketNullForTesting());
+  listener2.reset();
+  EXPECT_TRUE(conntrack_monitor_->IsSocketNullForTesting());
+
+  // Adding a new listener re-opens the socket, and destroying the last
+  // listener re-entrantly from inside the callback closes it cleanly.
+  EXPECT_CALL(*socket_factory_ptr,
+              CreateNetlink(NETLINK_NETFILTER, kNewEventBitMask, _))
+      .WillOnce(Return(std::move(socket2)));
+  std::unique_ptr<ConntrackMonitor::Listener> listener3;
+  listener3 = conntrack_monitor_->AddListener(
+      kEventType, base::BindRepeating(&MockCallback::OnConntrackEventReceived,
+                                      base::Unretained(&event_cb)));
+  EXPECT_FALSE(conntrack_monitor_->IsSocketNullForTesting());
+
+  EXPECT_CALL(event_cb, OnConntrackEventReceived(IsConntrackEvent(kEvent1)))
+      .WillOnce([&listener3]() { listener3.reset(); });
+  EXPECT_CALL(event_cb, OnConntrackEventReceived(IsConntrackEvent(kEvent2)))
+      .Times(0);
+  // Delivering both events in a single RecvMessage() verifies that resetting
+  // the last listener mid-loop stops processing remaining messages cleanly.
+  ASSERT_TRUE(base::WriteFileDescriptor(
+      write_fd_.get(), base::span(kEventBuf1).first(kEvent1Len)));
+  ASSERT_TRUE(base::WriteFileDescriptor(
+      write_fd_.get(), base::span(kEventBuf2).first(kEvent2Len)));
+  task_environment_.RunUntilIdle();
+  EXPECT_TRUE(conntrack_monitor_->IsSocketNullForTesting());
+}
+
+TEST_F(ConntrackMonitorTest, RemoveListenerInCallbackWithRemainingListener) {
+  auto socket =
+      std::make_unique<net_base::MockSocket>(std::move(read_fd_), SOCK_RAW);
+  EXPECT_CALL(*socket, RecvMessage)
+      .WillOnce(testing::WithArg<0>([this](std::vector<uint8_t>* buf) {
+        buf->resize(kEvent1Len + kEvent2Len, 0);
+        EXPECT_TRUE(base::ReadFromFD(
+            read_fd(), base::as_writable_chars(base::span(*buf))));
+        return true;
+      }));
+
+  auto socket_factory = std::make_unique<net_base::MockSocketFactory>();
   EXPECT_CALL(*socket_factory,
               CreateNetlink(NETLINK_NETFILTER, kNewEventBitMask, _))
       .WillOnce(Return(std::move(socket)));
@@ -468,27 +625,52 @@ TEST_F(ConntrackMonitorTest, Start) {
   conntrack_monitor_ =
       std::make_unique<ConntrackMonitor>(kEventType, std::move(socket_factory));
 
-  MockCallback event_cb;
-  auto listener = conntrack_monitor_->AddListener(
+  MockCallback event_cb1;
+  MockCallback event_cb2;
+  std::unique_ptr<ConntrackMonitor::Listener> listener1 =
+      conntrack_monitor_->AddListener(
+          kEventType,
+          base::BindRepeating(&MockCallback::OnConntrackEventReceived,
+                              base::Unretained(&event_cb1)));
+  auto listener2 = conntrack_monitor_->AddListener(
       kEventType, base::BindRepeating(&MockCallback::OnConntrackEventReceived,
-                                      base::Unretained(&event_cb)));
-  EXPECT_CALL(event_cb, OnConntrackEventReceived(IsConntrackEvent(kEvent1)));
-  EXPECT_CALL(event_cb, OnConntrackEventReceived(IsConntrackEvent(kEvent2)));
-  // Write a message to fill buffer and trigger file descriptor watcher.
-  ASSERT_TRUE(base::WriteFileDescriptor(write_fd_.get(), kEventBuf1));
-  ASSERT_TRUE(base::WriteFileDescriptor(write_fd_.get(), kEventBuf2));
+                                      base::Unretained(&event_cb2)));
+  ASSERT_NE(listener1, nullptr);
+  ASSERT_NE(listener2, nullptr);
+
+  EXPECT_CALL(event_cb1, OnConntrackEventReceived(IsConntrackEvent(kEvent1)))
+      .WillOnce([&listener1]() { listener1.reset(); });
+  EXPECT_CALL(event_cb1, OnConntrackEventReceived(IsConntrackEvent(kEvent2)))
+      .Times(0);
+  EXPECT_CALL(event_cb2, OnConntrackEventReceived(IsConntrackEvent(kEvent1)));
+  EXPECT_CALL(event_cb2, OnConntrackEventReceived(IsConntrackEvent(kEvent2)));
+
+  ASSERT_TRUE(base::WriteFileDescriptor(
+      write_fd_.get(), base::span(kEventBuf1).first(kEvent1Len)));
+  ASSERT_TRUE(base::WriteFileDescriptor(
+      write_fd_.get(), base::span(kEventBuf2).first(kEvent2Len)));
   task_environment_.RunUntilIdle();
+  EXPECT_FALSE(conntrack_monitor_->IsSocketNullForTesting());
+
+  listener2.reset();
+  EXPECT_TRUE(conntrack_monitor_->IsSocketNullForTesting());
 }
 
-TEST_F(ConntrackMonitorTest, CreateSocketIsNull) {
+TEST_F(ConntrackMonitorTest, UnsupportedEventDoesNotCreateSocket) {
   auto socket_factory = std::make_unique<net_base::MockSocketFactory>();
-  EXPECT_CALL(*socket_factory,
-              CreateNetlink(NETLINK_NETFILTER, kNewEventBitMask, _))
-      .WillOnce(Return(nullptr));
+  EXPECT_CALL(*socket_factory, CreateNetlink).Times(0);
 
   conntrack_monitor_ =
       std::make_unique<ConntrackMonitor>(kEventType, std::move(socket_factory));
 
+  constexpr ConntrackMonitor::EventType kUnsupportedEvents[] = {
+      ConntrackMonitor::EventType::kUpdate};
+  MockCallback event_cb;
+  auto listener = conntrack_monitor_->AddListener(
+      kUnsupportedEvents,
+      base::BindRepeating(&MockCallback::OnConntrackEventReceived,
+                          base::Unretained(&event_cb)));
+  EXPECT_EQ(listener, nullptr);
   EXPECT_TRUE(conntrack_monitor_->IsSocketNullForTesting());
 }
 }  // namespace patchpanel

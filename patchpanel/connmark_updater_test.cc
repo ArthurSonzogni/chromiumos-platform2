@@ -59,22 +59,23 @@ class ConnmarkUpdaterTest : public ::testing::Test {
       base::test::TaskEnvironment::MainThreadType::IO};
 };
 
-// Verifies that when creating connmark updater, a listener will be registered
-// on ConntrackMonitor and initially the pending list is empty.
+// Verifies that when creating connmark updater, no listener is registered
+// on ConntrackMonitor while the pending list is empty.
 TEST_F(ConnmarkUpdaterTest, CreateConnmarkUpdater) {
   MockConntrackMonitor conntrack_monitor;
   MockProcessRunner runner;
-  EXPECT_CALL(conntrack_monitor,
-              AddListener(ElementsAreArray(kConntrackEvents), _));
+  EXPECT_CALL(conntrack_monitor, AddListener).Times(0);
   ConnmarkUpdater updater_(&conntrack_monitor, &runner);
   EXPECT_EQ(updater_.GetPendingListSizeForTesting(), 0);
 }
 
 // Verifies that whether initial try to update connmark for TCP connections
-// succeeds or fails, the TCP connection will not be added to the pending list.
+// succeeds or fails, the TCP connection will not be added to the pending list
+// and no listener is registered.
 TEST_F(ConnmarkUpdaterTest, UpdateTCPConnectionConnmark) {
   MockConntrackMonitor conntrack_monitor;
   MockProcessRunner runner;
+  EXPECT_CALL(conntrack_monitor, AddListener).Times(0);
   ConnmarkUpdater updater_(&conntrack_monitor, &runner);
 
   std::vector<std::string> argv = {
@@ -108,10 +109,12 @@ TEST_F(ConnmarkUpdaterTest, UpdateTCPConnectionConnmark) {
 }
 
 // Verifies that when initial try to update connmark succeeds, the UDP
-// Connection will not be added to the pending list.
+// Connection will not be added to the pending list and no listener is
+// registered.
 TEST_F(ConnmarkUpdaterTest, UpdateUDPConnectionConnmarkSucceed) {
   MockConntrackMonitor conntrack_monitor;
   MockProcessRunner runner;
+  EXPECT_CALL(conntrack_monitor, AddListener).Times(0);
   ConnmarkUpdater updater_(&conntrack_monitor, &runner);
 
   std::vector<std::string> argv = {
@@ -131,8 +134,8 @@ TEST_F(ConnmarkUpdaterTest, UpdateUDPConnectionConnmarkSucceed) {
 }
 
 // Verifies that when initial try to update connmark fails, the UDP connection
-// will be added to the pending list, and when trying to add the same UDP
-// connection, it will only be added once.
+// will be added to the pending list, a listener is registered once, and when
+// trying to add the same UDP connection, it will only be added once.
 TEST_F(ConnmarkUpdaterTest, UpdateUDPConnectionConnmarkFail) {
   MockConntrackMonitor conntrack_monitor;
   MockProcessRunner runner;
@@ -145,7 +148,12 @@ TEST_F(ConnmarkUpdaterTest, UpdateUDPConnectionConnmarkFail) {
       "--sport", std::to_string(kPort1),
       "--dport", std::to_string(kPort2),
       "-m",      QoSFwmarkWithMask(QoSCategory::kRealTimeInteractive)};
+  EXPECT_CALL(conntrack_monitor,
+              AddListener(ElementsAreArray(kConntrackEvents), _))
+      .Times(1);
+  // Initial try fails, then post-subscribe retry also fails.
   EXPECT_CALL(runner, conntrack("-U", ElementsAreArray(argv), _))
+      .WillOnce(Return(-1))
       .WillOnce(Return(-1));
   updater_.UpdateConnmark(
       CreateUDPConnection(),
@@ -153,6 +161,7 @@ TEST_F(ConnmarkUpdaterTest, UpdateUDPConnectionConnmarkFail) {
       kFwmarkQoSCategoryMask);
   EXPECT_EQ(updater_.GetPendingListSizeForTesting(), 1);
   Mock::VerifyAndClearExpectations(&runner);
+  Mock::VerifyAndClearExpectations(&conntrack_monitor);
 
   argv = {"-p",      "UDP",
           "-s",      kIPAddress1,
@@ -160,6 +169,7 @@ TEST_F(ConnmarkUpdaterTest, UpdateUDPConnectionConnmarkFail) {
           "--sport", std::to_string(kPort1),
           "--dport", std::to_string(kPort2),
           "-m",      QoSFwmarkWithMask(QoSCategory::kRealTimeInteractive)};
+  EXPECT_CALL(conntrack_monitor, AddListener).Times(0);
   EXPECT_CALL(runner, conntrack("-U", ElementsAreArray(argv), _))
       .WillOnce(Return(-1));
   updater_.UpdateConnmark(
@@ -168,6 +178,7 @@ TEST_F(ConnmarkUpdaterTest, UpdateUDPConnectionConnmarkFail) {
       kFwmarkQoSCategoryMask);
   EXPECT_EQ(updater_.GetPendingListSizeForTesting(), 1);
   Mock::VerifyAndClearExpectations(&runner);
+  Mock::VerifyAndClearExpectations(&conntrack_monitor);
 }
 
 // Verifies that connmark updater will retry updating connmark after receiving
@@ -188,6 +199,7 @@ TEST_F(ConnmarkUpdaterTest, HandleConntrackMonitorEvent) {
       "--dport", std::to_string(kPort2),
       "-m",      QoSFwmarkWithMask(QoSCategory::kRealTimeInteractive)};
   EXPECT_CALL(runner, conntrack("-U", ElementsAreArray(argv), _))
+      .WillOnce(Return(-1))
       .WillOnce(Return(-1));
   updater_.UpdateConnmark(
       CreateUDPConnection(),
@@ -238,6 +250,165 @@ TEST_F(ConnmarkUpdaterTest, HandleConntrackMonitorEvent) {
   conntrack_monitor.DispatchEventForTesting(kUDPNewEvent);
   EXPECT_EQ(updater_.GetPendingListSizeForTesting(), 0);
   Mock::VerifyAndClearExpectations(&runner);
+
+  // Verifies that the listener was unregistered once the pending list became
+  // empty, and is re-registered when a new pending UDP connection is added.
+  EXPECT_CALL(conntrack_monitor,
+              AddListener(ElementsAreArray(kConntrackEvents), _))
+      .Times(1);
+  // Initial try fails, then post-subscribe retry also fails.
+  EXPECT_CALL(runner, conntrack("-U", ElementsAreArray(argv), _))
+      .WillOnce(Return(-1))
+      .WillOnce(Return(-1));
+  updater_.UpdateConnmark(
+      CreateUDPConnection(),
+      Fwmark::FromQoSCategory(QoSCategory::kRealTimeInteractive),
+      kFwmarkQoSCategoryMask);
+  EXPECT_EQ(updater_.GetPendingListSizeForTesting(), 1);
+  Mock::VerifyAndClearExpectations(&runner);
+  Mock::VerifyAndClearExpectations(&conntrack_monitor);
+}
+
+// Verifies that when the post-subscribe retry succeeds, the connection is not
+// added to the pending list and the listener is unregistered immediately.
+TEST_F(ConnmarkUpdaterTest, UpdateUDPConnectionPostSubscribeRetrySucceeds) {
+  MockConntrackMonitor conntrack_monitor;
+  MockProcessRunner runner;
+  ConnmarkUpdater updater_(&conntrack_monitor, &runner);
+
+  std::vector<std::string> argv = {
+      "-p",      "UDP",
+      "-s",      kIPAddress1,
+      "-d",      kIPAddress2,
+      "--sport", std::to_string(kPort1),
+      "--dport", std::to_string(kPort2),
+      "-m",      QoSFwmarkWithMask(QoSCategory::kRealTimeInteractive)};
+  EXPECT_CALL(conntrack_monitor,
+              AddListener(ElementsAreArray(kConntrackEvents), _))
+      .Times(1);
+  EXPECT_CALL(runner, conntrack("-U", ElementsAreArray(argv), _))
+      .WillOnce(Return(-1))
+      .WillOnce(Return(0));
+  updater_.UpdateConnmark(
+      CreateUDPConnection(),
+      Fwmark::FromQoSCategory(QoSCategory::kRealTimeInteractive),
+      kFwmarkQoSCategoryMask);
+  EXPECT_EQ(updater_.GetPendingListSizeForTesting(), 0);
+  Mock::VerifyAndClearExpectations(&runner);
+  Mock::VerifyAndClearExpectations(&conntrack_monitor);
+
+  // Listener was reset, so a subsequent failure registers a new listener.
+  EXPECT_CALL(conntrack_monitor,
+              AddListener(ElementsAreArray(kConntrackEvents), _))
+      .Times(1);
+  EXPECT_CALL(runner, conntrack("-U", ElementsAreArray(argv), _))
+      .WillOnce(Return(-1))
+      .WillOnce(Return(-1));
+  updater_.UpdateConnmark(
+      CreateUDPConnection(),
+      Fwmark::FromQoSCategory(QoSCategory::kRealTimeInteractive),
+      kFwmarkQoSCategoryMask);
+  EXPECT_EQ(updater_.GetPendingListSizeForTesting(), 1);
+}
+
+// Verifies that with two pending UDP connections, resolving the first keeps
+// the listener active and resolving the second unregisters it.
+TEST_F(ConnmarkUpdaterTest, MultiplePendingUDPConnections) {
+  MockConntrackMonitor conntrack_monitor;
+  MockProcessRunner runner;
+  ConnmarkUpdater updater_(&conntrack_monitor, &runner);
+
+  auto conn1 = CreateUDPConnection();
+  auto conn2 = CreateUDPConnection();
+  conn2.sport = kPort1 + 1;
+
+  EXPECT_CALL(conntrack_monitor,
+              AddListener(ElementsAreArray(kConntrackEvents), _))
+      .Times(1);
+  EXPECT_CALL(runner, conntrack("-U", _, _))
+      .WillOnce(Return(-1))
+      .WillOnce(Return(-1))
+      .WillOnce(Return(-1));
+  updater_.UpdateConnmark(
+      conn1, Fwmark::FromQoSCategory(QoSCategory::kRealTimeInteractive),
+      kFwmarkQoSCategoryMask);
+  updater_.UpdateConnmark(
+      conn2, Fwmark::FromQoSCategory(QoSCategory::kRealTimeInteractive),
+      kFwmarkQoSCategoryMask);
+  EXPECT_EQ(updater_.GetPendingListSizeForTesting(), 2);
+  Mock::VerifyAndClearExpectations(&runner);
+  Mock::VerifyAndClearExpectations(&conntrack_monitor);
+
+  // Resolving conn1 keeps the listener active for conn2.
+  const ConntrackMonitor::Event kEvent1 = {
+      .src = conn1.src_addr,
+      .dst = conn1.dst_addr,
+      .sport = conn1.sport,
+      .dport = conn1.dport,
+      .proto = IPPROTO_UDP,
+      .type = ConntrackMonitor::EventType::kNew};
+  EXPECT_CALL(runner, conntrack("-U", _, _)).WillOnce(Return(0));
+  conntrack_monitor.DispatchEventForTesting(kEvent1);
+  EXPECT_EQ(updater_.GetPendingListSizeForTesting(), 1);
+
+  // Resolving conn2 empties the pending list and unregisters the listener.
+  const ConntrackMonitor::Event kEvent2 = {
+      .src = conn2.src_addr,
+      .dst = conn2.dst_addr,
+      .sport = conn2.sport,
+      .dport = conn2.dport,
+      .proto = IPPROTO_UDP,
+      .type = ConntrackMonitor::EventType::kNew};
+  EXPECT_CALL(runner, conntrack("-U", _, _)).WillOnce(Return(0));
+  conntrack_monitor.DispatchEventForTesting(kEvent2);
+  EXPECT_EQ(updater_.GetPendingListSizeForTesting(), 0);
+  Mock::VerifyAndClearExpectations(&runner);
+
+  // Next failed UDP update re-registers a listener.
+  EXPECT_CALL(conntrack_monitor,
+              AddListener(ElementsAreArray(kConntrackEvents), _))
+      .Times(1);
+  EXPECT_CALL(runner, conntrack("-U", _, _))
+      .WillOnce(Return(-1))
+      .WillOnce(Return(-1));
+  updater_.UpdateConnmark(
+      conn1, Fwmark::FromQoSCategory(QoSCategory::kRealTimeInteractive),
+      kFwmarkQoSCategoryMask);
+  EXPECT_EQ(updater_.GetPendingListSizeForTesting(), 1);
+}
+
+// Verifies that if ConntrackMonitor::AddListener() returns nullptr, the
+// connection is not inserted into the pending list, no second conntrack retry
+// is attempted, and a subsequent failed UDP update retries AddListener().
+TEST_F(ConnmarkUpdaterTest, UpdateUDPConnectionAddListenerReturnsNull) {
+  MockConntrackMonitor conntrack_monitor;
+  MockProcessRunner runner;
+  ConnmarkUpdater updater_(&conntrack_monitor, &runner);
+
+  EXPECT_CALL(conntrack_monitor,
+              AddListener(ElementsAreArray(kConntrackEvents), _))
+      .WillOnce(Return(nullptr));
+  EXPECT_CALL(runner, conntrack("-U", _, _)).WillOnce(Return(-1));
+  updater_.UpdateConnmark(
+      CreateUDPConnection(),
+      Fwmark::FromQoSCategory(QoSCategory::kRealTimeInteractive),
+      kFwmarkQoSCategoryMask);
+  EXPECT_EQ(updater_.GetPendingListSizeForTesting(), 0);
+  Mock::VerifyAndClearExpectations(&runner);
+  Mock::VerifyAndClearExpectations(&conntrack_monitor);
+
+  // Subsequent failed UDP update retries AddListener() and queues on failure.
+  EXPECT_CALL(conntrack_monitor,
+              AddListener(ElementsAreArray(kConntrackEvents), _))
+      .Times(1);
+  EXPECT_CALL(runner, conntrack("-U", _, _))
+      .WillOnce(Return(-1))
+      .WillOnce(Return(-1));
+  updater_.UpdateConnmark(
+      CreateUDPConnection(),
+      Fwmark::FromQoSCategory(QoSCategory::kRealTimeInteractive),
+      kFwmarkQoSCategoryMask);
+  EXPECT_EQ(updater_.GetPendingListSizeForTesting(), 1);
 }
 }  // namespace
 }  // namespace patchpanel

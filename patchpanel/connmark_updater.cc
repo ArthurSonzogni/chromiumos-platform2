@@ -6,6 +6,7 @@
 #include <string>
 #include <vector>
 
+#include <base/check.h>
 #include <base/logging.h>
 #include <base/strings/strcat.h>
 
@@ -34,22 +35,12 @@ std::string getFwmarkWithMask(const Fwmark mark, const Fwmark mask) {
 }  // namespace
 
 ConnmarkUpdater::ConnmarkUpdater(ConntrackMonitor* monitor)
-    : conntrack_monitor_(monitor) {
-  process_runner_ = MinijailedProcessRunner::GetInstance();
-  listener_ = conntrack_monitor_->AddListener(
-      kConntrackEvents,
-      base::BindRepeating(&ConnmarkUpdater::HandleConntrackEvent,
-                          weak_factory_.GetWeakPtr()));
-}
+    : process_runner_(MinijailedProcessRunner::GetInstance()),
+      conntrack_monitor_(monitor) {}
 
 ConnmarkUpdater::ConnmarkUpdater(ConntrackMonitor* monitor,
                                  MinijailedProcessRunner* process_runner)
-    : process_runner_(process_runner), conntrack_monitor_(monitor) {
-  listener_ = conntrack_monitor_->AddListener(
-      kConntrackEvents,
-      base::BindRepeating(&ConnmarkUpdater::HandleConntrackEvent,
-                          weak_factory_.GetWeakPtr()));
-}
+    : process_runner_(process_runner), conntrack_monitor_(monitor) {}
 
 void ConnmarkUpdater::UpdateConnmark(
     const ConnmarkUpdater::Conntrack5Tuple& conn,
@@ -78,6 +69,25 @@ void ConnmarkUpdater::UpdateConnmark(
     LOG(WARNING) << "Failed to add UDP connection to pending connection "
                     "list, reaching limit size.";
     return;
+  }
+  if (!listener_) {
+    listener_ = conntrack_monitor_->AddListener(
+        kConntrackEvents,
+        base::BindRepeating(&ConnmarkUpdater::HandleConntrackEvent,
+                            weak_factory_.GetWeakPtr()));
+    if (!listener_) {
+      LOG(ERROR) << "Failed to register ConntrackMonitor listener; dropping "
+                    "pending UDP connmark update.";
+      return;
+    }
+    // Retry once after subscribing to close the race window where the
+    // conntrack entry was created between the initial InvokeConntrack() and
+    // binding the netlink socket in AddListener().
+    if (InvokeConntrack(conn, mark, mask)) {
+      DCHECK(pending_udp_connmark_operations_.empty());
+      listener_.reset();
+      return;
+    }
   }
   pending_udp_connmark_operations_.insert({conn, std::make_pair(mark, mask)});
 }
@@ -108,6 +118,9 @@ void ConnmarkUpdater::HandleConntrackEvent(
   // Whether the update succeeded or not, there would not be another conntrack
   // event to trigger update, delete the connection from pending list.
   pending_udp_connmark_operations_.erase(it);
+  if (pending_udp_connmark_operations_.empty()) {
+    listener_.reset();
+  }
 }
 
 bool ConnmarkUpdater::InvokeConntrack(const Conntrack5Tuple& conn,

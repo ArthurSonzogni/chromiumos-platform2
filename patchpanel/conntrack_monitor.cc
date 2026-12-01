@@ -5,6 +5,7 @@
 #include "patchpanel/conntrack_monitor.h"
 
 #include <arpa/inet.h>
+#include <errno.h>
 #include <linux/netfilter/nf_conntrack_tcp.h>
 #include <linux/netfilter/nf_conntrack_tuple_common.h>
 #include <linux/netlink.h>
@@ -54,36 +55,55 @@ bool NetlinkMessageError(const struct nlmsghdr* nlh) {
 
 ConntrackMonitor::ConntrackMonitor(
     base::span<const EventType> events,
-    std::unique_ptr<net_base::SocketFactory> socket_factory) {
-  event_mask_ = 0;
+    std::unique_ptr<net_base::SocketFactory> socket_factory)
+    : socket_factory_(std::move(socket_factory)), event_mask_(0) {
   for (EventType event : events) {
     event_mask_ |= EventTypeToMask(event);
   }
+}
 
-  sock_ = socket_factory->CreateNetlink(NETLINK_NETFILTER, event_mask_);
+ConntrackMonitor::~ConntrackMonitor() {
+  Stop();
+  LOG(INFO) << "Conntrack monitor removed";
+}
+
+bool ConntrackMonitor::Start() {
+  if (sock_) {
+    return true;
+  }
+  sock_ = socket_factory_->CreateNetlink(NETLINK_NETFILTER, event_mask_);
   if (!sock_) {
-    LOG(ERROR) << "Unable to create conntrack monitor, open socket failed.";
-    return;
+    LOG(ERROR) << "Unable to start conntrack monitor, open socket failed.";
+    return false;
   }
 
   sock_->SetReadableCallback(base::BindRepeating(
       &ConntrackMonitor::OnSocketReadable, weak_factory_.GetWeakPtr()));
-  LOG(INFO) << "ConntrackMonitor started";
+  return true;
 }
 
-ConntrackMonitor::~ConntrackMonitor() {
-  LOG(INFO) << "Conntrack monitor removed";
+void ConntrackMonitor::Stop() {
+  if (!sock_) {
+    return;
+  }
+  sock_.reset();
+}
+
+void ConntrackMonitor::RemoveListener(Listener* listener) {
+  listeners_.RemoveObserver(listener);
+  if (listeners_.empty()) {
+    Stop();
+  }
 }
 
 void ConntrackMonitor::OnSocketReadable() {
   std::vector<uint8_t> buf;
   if (!sock_->RecvMessage(&buf)) {
-    PLOG(ERROR) << "Failed to receive message from socket.";
-    return;
-  }
-
-  // If no handler is registered for conntrack event, skip processing.
-  if (listeners_.empty()) {
+    if (errno == ENOBUFS) {
+      PLOG(WARNING) << "Conntrack netlink socket buffer overflowed";
+    } else {
+      PLOG(ERROR) << "Failed to receive message from socket.";
+    }
     return;
   }
 
@@ -173,6 +193,12 @@ void ConntrackMonitor::OnSocketReadable() {
                              .type = *type,
                              .state = tcp_state};
     DispatchEvent(event);
+    // The netlink datagram is already drained into |buf| and Stop() has closed
+    // |sock_| if the last listener unregistered during DispatchEvent(). Stop
+    // parsing remaining messages in |buf| since no listeners remain.
+    if (listeners_.empty()) {
+      return;
+    }
   }
 }
 
@@ -190,9 +216,11 @@ std::unique_ptr<ConntrackMonitor::Listener> ConntrackMonitor::AddListener(
                   "monitor, creating monitor failed";
     return nullptr;
   }
+  if (!Start()) {
+    return nullptr;
+  }
   auto to_add = base::WrapUnique(new Listener(listen_event, callback, this));
   listeners_.AddObserver(to_add.get());
-  LOG(INFO) << "ConntrackMonitor added listener";
   return to_add;
 }
 
@@ -211,13 +239,14 @@ ConntrackMonitor::Listener::Listener(
 }
 
 ConntrackMonitor::Listener::~Listener() {
-  monitor_->listeners_.RemoveObserver(this);
-  LOG(INFO) << "ConntrackMonitor removed listener";
+  monitor_->RemoveListener(this);
 }
 
 void ConntrackMonitor::Listener::NotifyEvent(const Event& msg) const {
   uint8_t type = EventTypeToMask(msg.type);
   if (type & listen_flags_) {
+    // Do not access |this| after Run(); the callback may destroy this Listener
+    // synchronously.
     callback_.Run(msg);
   }
 }
