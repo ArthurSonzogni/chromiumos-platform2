@@ -1423,7 +1423,11 @@ class NetworkStartTest : public NetworkTest {
   }
 
   void TriggerSLAACAddressUpdate(net_base::IPv6CIDR address) {
-    slaac_config_.ipv6_addresses = {address};
+    TriggerSLAACAddressesUpdate({address});
+  }
+
+  void TriggerSLAACAddressesUpdate(std::vector<net_base::IPv6CIDR> addresses) {
+    slaac_config_.ipv6_addresses = std::move(addresses);
     EXPECT_CALL(*slaac_controller_, GetNetworkConfig())
         .WillRepeatedly(Return(slaac_config_));
     slaac_controller_->TriggerCallback(SLAACController::UpdateType::kAddress);
@@ -1928,9 +1932,11 @@ TEST_F(NetworkStartTest, IPv6OnlySLAACAddressChangeEvent) {
   Mock::VerifyAndClearExpectations(&event_handler_);
   Mock::VerifyAndClearExpectations(&event_handler2_);
 
-  // If the IPv6 address does not change, no signal is emitted.
+  // If the IPv6 address does not change, neither routing policy nor signals are
+  // triggered.
   EXPECT_CALL(*network_,
-              ApplyNetworkConfig(NetworkConfigArea::kRoutingPolicy, _));
+              ApplyNetworkConfig(NetworkConfigArea::kRoutingPolicy, _))
+      .Times(0);
   slaac_controller_->TriggerCallback(SLAACController::UpdateType::kAddress);
   dispatcher_.task_environment().RunUntilIdle();
   Mock::VerifyAndClearExpectations(&event_handler_);
@@ -1949,9 +1955,68 @@ TEST_F(NetworkStartTest, IPv6OnlySLAACAddressChangeEvent) {
   EXPECT_CALL(event_handler2_,
               OnIPConfigsPropertyUpdated(network_->interface_index()));
   EXPECT_CALL(*network_monitor_, Start);
-  TriggerSLAACAddressUpdate(
-      *net_base::IPv6CIDR::CreateFromAddressAndPrefix(new_addr, 64));
+  const auto addr1 =
+      *net_base::IPv6CIDR::CreateFromAddressAndPrefix(new_addr, 64);
+  TriggerSLAACAddressUpdate(addr1);
   dispatcher_.task_environment().RunUntilIdle();
+  Mock::VerifyAndClearExpectations(&event_handler_);
+  Mock::VerifyAndClearExpectations(&event_handler2_);
+
+  // Adding a second address changes the address set, so routing policy is
+  // updated, even though the primary address is unchanged.
+  const auto addr2 =
+      *net_base::IPv6CIDR::CreateFromCIDRString("2001:db8:0:100::2/64");
+  EXPECT_CALL(*network_,
+              ApplyNetworkConfig(NetworkConfigArea::kRoutingPolicy, _));
+  EXPECT_CALL(event_handler_,
+              OnIPConfigsPropertyUpdated(network_->interface_index()));
+  EXPECT_CALL(event_handler2_,
+              OnIPConfigsPropertyUpdated(network_->interface_index()));
+  TriggerSLAACAddressesUpdate({addr1, addr2});
+  Mock::VerifyAndClearExpectations(&event_handler_);
+  Mock::VerifyAndClearExpectations(&event_handler2_);
+
+  // Reordering the same set of addresses skips the standalone kRoutingPolicy
+  // call in OnUpdateFromSLAAC() (SetupConnection() still runs because the
+  // primary address changed).
+  EXPECT_CALL(*network_,
+              ApplyNetworkConfig(
+                  ContainsAddressAndRoute(net_base::IPFamily::kIPv6), _));
+  EXPECT_CALL(*network_,
+              ApplyNetworkConfig(NetworkConfigArea::kRoutingPolicy, _))
+      .Times(0);
+  EXPECT_CALL(event_handler_, OnConnectionUpdated(kTestIfindex));
+  EXPECT_CALL(event_handler_,
+              OnIPConfigsPropertyUpdated(network_->interface_index()));
+  EXPECT_CALL(event_handler2_, OnConnectionUpdated(kTestIfindex));
+  EXPECT_CALL(event_handler2_,
+              OnIPConfigsPropertyUpdated(network_->interface_index()));
+  EXPECT_CALL(*network_monitor_, Start);
+  TriggerSLAACAddressesUpdate({addr2, addr1});
+  Mock::VerifyAndClearExpectations(&event_handler_);
+  Mock::VerifyAndClearExpectations(&event_handler2_);
+
+  // Add a third address, then reorder the non-primary addresses. Neither
+  // kRoutingPolicy nor SetupConnection should be triggered on the reorder.
+  const auto addr3 =
+      *net_base::IPv6CIDR::CreateFromCIDRString("2001:db8:0:200::3/64");
+  EXPECT_CALL(*network_,
+              ApplyNetworkConfig(NetworkConfigArea::kRoutingPolicy, _));
+  EXPECT_CALL(event_handler_,
+              OnIPConfigsPropertyUpdated(network_->interface_index()));
+  EXPECT_CALL(event_handler2_,
+              OnIPConfigsPropertyUpdated(network_->interface_index()));
+  TriggerSLAACAddressesUpdate({addr2, addr1, addr3});
+  Mock::VerifyAndClearExpectations(network_.get());
+  Mock::VerifyAndClearExpectations(&event_handler_);
+  Mock::VerifyAndClearExpectations(&event_handler2_);
+
+  EXPECT_CALL(*network_, ApplyNetworkConfig(_, _)).Times(0);
+  EXPECT_CALL(event_handler_,
+              OnIPConfigsPropertyUpdated(network_->interface_index()));
+  EXPECT_CALL(event_handler2_,
+              OnIPConfigsPropertyUpdated(network_->interface_index()));
+  TriggerSLAACAddressesUpdate({addr2, addr3, addr1});
   Mock::VerifyAndClearExpectations(&event_handler_);
   Mock::VerifyAndClearExpectations(&event_handler2_);
 }

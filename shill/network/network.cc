@@ -759,9 +759,17 @@ void Network::OnUpdateFromSLAAC(SLAACController::UpdateType update_type) {
     for (auto& ev : event_handlers_) {
       ev.OnGetSLAACAddress(interface_index_);
     }
-    // No matter whether the primary address changes, any address change will
-    // need to trigger address-based routing rule to be updated.
-    if (primary_family_) {
+    // Routing policy rules depend only on the unordered set of addresses, not
+    // their order (e.g. when addresses are reordered on deprecation). Only
+    // re-apply routing policy when the address set actually changes.
+    const bool ipv6_address_set_changed =
+        base::flat_set<net_base::IPv6CIDR>(
+            old_network_config.ipv6_addresses.begin(),
+            old_network_config.ipv6_addresses.end()) !=
+        base::flat_set<net_base::IPv6CIDR>(
+            new_network_config.ipv6_addresses.begin(),
+            new_network_config.ipv6_addresses.end());
+    if (primary_family_ && ipv6_address_set_changed) {
       ApplyNetworkConfig(NetworkConfigArea::kRoutingPolicy);
     }
     if (old_network_config.ipv6_addresses.size() >= 1 &&
