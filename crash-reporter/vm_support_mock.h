@@ -5,8 +5,10 @@
 #ifndef CRASH_REPORTER_VM_SUPPORT_MOCK_H_
 #define CRASH_REPORTER_VM_SUPPORT_MOCK_H_
 
+#include <optional>
 #include <string>
 
+#include <base/files/file_path.h>
 #include <base/types/expected.h>
 #include <gmock/gmock.h>
 
@@ -27,6 +29,10 @@ class VmSupportMock : public VmSupport {
               (override));
   MOCK_METHOD(bool, GetMetricsConsent, (), (override));
   MOCK_METHOD(ShouldDumpReturnType, ShouldDump, (pid_t pid), (override));
+  MOCK_METHOD(std::optional<base::FilePath>,
+              ResolveExecutablePath,
+              (pid_t pid),
+              (const, override));
 };
 
 #endif  // CRASH_REPORTER_VM_SUPPORT_MOCK_H_

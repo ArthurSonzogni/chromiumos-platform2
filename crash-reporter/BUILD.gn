@@ -114,6 +114,13 @@ pkg_config("libcrash_reporter_config") {
     "libec",
     "libsession_manager-client",
   ]
+  if (use.kvm_guest) {
+    pkg_deps += [
+      "grpc++",
+      "protobuf",
+      "vm_protos",
+    ]
+  }
   defines = shared_defines
 }
 
@@ -187,6 +194,7 @@ static_library("libcrash_reporter") {
 
   if (use.kvm_guest) {
     sources += [ "vm_support_proper.cc" ]
+    deps += [ ":crash_reporter_proto" ]
   }
 }
 

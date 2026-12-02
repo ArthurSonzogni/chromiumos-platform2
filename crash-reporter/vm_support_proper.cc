@@ -9,13 +9,20 @@
 #include <linux/vm_sockets.h>  // Depends on <sys/socket.h>.
 // clang-format on
 
+#include <algorithm>
+#include <array>
+#include <optional>
+#include <string_view>
 #include <utility>
+#include <vector>
 
 #include <base/files/file.h>
 #include <base/files/file_path.h>
 #include <base/files/file_util.h>
 #include <base/logging.h>
 #include <base/strings/string_number_conversions.h>
+#include <base/strings/string_split.h>
+#include <base/strings/string_util.h>
 #include <base/strings/stringprintf.h>
 #include <base/types/expected.h>
 #include <brillo/key_value_store.h>
@@ -37,11 +44,110 @@ constexpr char kOsNameKey[] = "PRETTY_NAME";
 constexpr char kContainerOsReleasePath[] =
     "/mnt/stateful/lxd/storage-pools/default/containers/penguin/rootfs/etc/"
     "os-release";
+constexpr char kCrosContainersLibDir[] = "/opt/google/cros-containers/lib";
+constexpr char kCrosContainersEtcDir[] = "/opt/google/cros-containers/etc";
+
+constexpr std::array<std::string_view, 7> kOneArgLdOptions = {
+    "--argv0", "--library-path",         "--inhibit-rpath",     "--preload",
+    "--audit", "--glibc-hwcaps-prepend", "--glibc-hwcaps-mask",
+};
+
+// Parses /proc/<pid>/cmdline for an lddtree ld-linux invocation and returns the
+// target ELF path if well-formed and absolute, or std::nullopt otherwise.
+std::optional<base::FilePath> ParseLdLinuxTarget(std::string_view raw_cmdline) {
+  // Strip at most one trailing NUL terminator so internal empty arguments
+  // (e.g. `--inhibit-rpath ""`) remain intact as empty tokens.
+  if (!raw_cmdline.empty() && raw_cmdline.back() == '\0') {
+    raw_cmdline.remove_suffix(1);
+  }
+  std::vector<std::string_view> args =
+      base::SplitStringPiece(raw_cmdline, std::string_view("\0", 1),
+                             base::KEEP_WHITESPACE, base::SPLIT_WANT_ALL);
+  size_t i = 1;
+  while (i < args.size()) {
+    std::string_view arg = args[i];
+    if (arg.empty() || arg[0] != '-') {
+      break;
+    }
+    if (arg == "--") {
+      ++i;
+      break;
+    }
+    if (std::ranges::find(kOneArgLdOptions, arg) != kOneArgLdOptions.end()) {
+      if (i + 1 >= args.size()) {
+        return std::nullopt;
+      }
+      i += 2;
+      continue;
+    }
+    if (arg == "--inhibit-cache") {
+      ++i;
+      continue;
+    }
+    // Fail closed on unrecognized ld.so flags (including --option=value and
+    // non-exec options like --list or --verify).
+    return std::nullopt;
+  }
+  if (i >= args.size() || args[i].empty()) {
+    return std::nullopt;
+  }
+  base::FilePath candidate(args[i]);
+  if (!candidate.IsAbsolute()) {
+    return std::nullopt;
+  }
+  return candidate;
+}
+
+bool IsExecutableMappedInMaps(pid_t pid, const base::FilePath& target) {
+  base::FilePath maps_path =
+      paths::Get(base::StringPrintf("/proc/%d/maps", pid));
+  std::string maps_contents;
+  if (!base::ReadFileToString(maps_path, &maps_contents)) {
+    LOG(WARNING) << "failed to read " << maps_path;
+    return false;
+  }
+  std::vector<std::string_view> lines = base::SplitStringPiece(
+      maps_contents, "\n", base::KEEP_WHITESPACE, base::SPLIT_WANT_NONEMPTY);
+  for (std::string_view line : lines) {
+    size_t pos = 0;
+    std::string_view perms;
+    bool parsed_fields = true;
+    for (int field = 0; field < 5; ++field) {
+      size_t start = line.find_first_not_of(" \t", pos);
+      if (start == std::string_view::npos) {
+        parsed_fields = false;
+        break;
+      }
+      size_t end = line.find_first_of(" \t", start);
+      if (end == std::string_view::npos) {
+        parsed_fields = false;
+        break;
+      }
+      if (field == 1) {
+        perms = line.substr(start, end - start);
+      }
+      pos = end;
+    }
+    if (!parsed_fields || perms.size() < 3 || perms[2] != 'x') {
+      continue;
+    }
+    size_t path_start = line.find_first_not_of(" \t", pos);
+    if (path_start == std::string_view::npos) {
+      continue;
+    }
+    if (line.substr(path_start) == target.value()) {
+      return true;
+    }
+  }
+  return false;
+}
 
 }  // namespace
 
 const char VmSupportProper::kFilterConfigPath[] =
     "/etc/vm_crash_filter.textproto";
+const char VmSupportProper::kBaguetteFilterConfigPath[] =
+    "/opt/google/cros-containers/etc/baguette_crash_filter.textproto";
 
 class ScopedFileDeleter {
  public:
@@ -71,17 +177,25 @@ VmSupportProper::VmSupportProper() {
 }
 
 void VmSupportProper::AddMetadata(UserCollector* collector) {
-  std::string value;
   base::FilePath lsb_path =
-      base::FilePath(paths::kEtcDirectory).Append(paths::kLsbRelease);
-  util::GetCachedKeyValue(lsb_path.BaseName(), kLsbBoardKey,
-                          {lsb_path.DirName()}, &value);
-  collector->AddCrashMetaData("board", value);
+      paths::Get(paths::kEtcDirectory).Append(paths::kLsbRelease);
+  std::string board;
+  util::GetCachedKeyValue(
+      lsb_path.BaseName(), kLsbBoardKey,
+      {lsb_path.DirName(), paths::Get(kCrosContainersEtcDir)}, &board);
+  collector->AddCrashMetaData("board", board);
 
-  base::FilePath os_path = base::FilePath(kContainerOsReleasePath);
-  util::GetCachedKeyValue(os_path.BaseName(), kOsNameKey, {os_path.DirName()},
-                          &value);
-  collector->AddCrashMetaData("upload_var_vm_os_release", value);
+  base::FilePath os_dir = baguette_mode_
+                              ? paths::Get(paths::kEtcDirectory)
+                              : paths::Get(kContainerOsReleasePath).DirName();
+  std::string os_release;
+  util::GetCachedKeyValue(base::FilePath("os-release"), kOsNameKey, {os_dir},
+                          &os_release);
+  collector->AddCrashMetaData("upload_var_vm_os_release", os_release);
+
+  if (baguette_mode_) {
+    collector->AddCrashMetaData("upload_var_vm_type", "baguette");
+  }
 }
 
 void VmSupportProper::ProcessFileData(
@@ -192,31 +306,123 @@ VmSupportProper::InRootProcessNamespace(pid_t pid) {
   return base::ok();
 }
 
+void VmSupportProper::SetBaguetteMode(bool baguette_mode) {
+  baguette_mode_ = baguette_mode;
+}
+
+std::optional<base::FilePath> VmSupportProper::ResolveExecutablePath(
+    pid_t pid) const {
+  base::FilePath exe_symlink =
+      paths::Get(base::StringPrintf("/proc/%d/exe", pid));
+  base::FilePath exe_path;
+  if (!base::ReadSymbolicLink(exe_symlink, &exe_path)) {
+    LOG(ERROR) << "failed to read symbolic link " << exe_symlink;
+    return std::nullopt;
+  }
+
+  const base::FilePath cros_containers_lib = paths::Get(kCrosContainersLibDir);
+  const std::string exe_base = exe_path.BaseName().value();
+  const bool is_cros_ld_linux =
+      cros_containers_lib.IsParent(exe_path) &&
+      base::StartsWith(exe_base, "ld-linux", base::CompareCase::SENSITIVE) &&
+      exe_base.find(".so") != std::string::npos;
+  if (!is_cros_ld_linux) {
+    return exe_path;
+  }
+
+  base::FilePath cmdline_path =
+      paths::Get(base::StringPrintf("/proc/%d/cmdline", pid));
+  std::string cmdline;
+  if (!base::ReadFileToString(cmdline_path, &cmdline)) {
+    LOG(WARNING) << "failed to read " << cmdline_path;
+    return std::nullopt;
+  }
+
+  std::optional<base::FilePath> candidate = ParseLdLinuxTarget(cmdline);
+  if (!candidate.has_value()) {
+    LOG(WARNING) << "failed to determine ld-linux target from " << cmdline_path;
+    return std::nullopt;
+  }
+
+  base::FilePath canonical = base::MakeAbsoluteFilePath(*candidate);
+  if (canonical.empty()) {
+    LOG(WARNING) << "failed to canonicalize ld-linux target " << *candidate;
+    return std::nullopt;
+  }
+
+  if (!IsExecutableMappedInMaps(pid, canonical)) {
+    LOG(WARNING) << "ld-linux target " << canonical
+                 << " is not mapped executable in pid " << pid;
+    return std::nullopt;
+  }
+
+  return canonical;
+}
+
 base::expected<void, CrashCollectionStatus> VmSupportProper::PassesFilterConfig(
     pid_t pid) {
-  // Read and apply the filter configuration.
-  // If the config is missing or invalid, fail open (report all crashes) so
-  // we're alerted about the issue.
+  const char* config_path =
+      baguette_mode_ ? kBaguetteFilterConfigPath : kFilterConfigPath;
+  // In Baguette mode we fail closed so only explicitly allowlisted processes
+  // are collected. In legacy mode we fail open on missing/invalid configs so
+  // we're alerted about configuration issues.
   std::string config;
-  if (!base::ReadFileToString(paths::Get(kFilterConfigPath), &config)) {
-    LOG(WARNING) << "failed to read " << kFilterConfigPath;
+  if (!base::ReadFileToString(paths::Get(config_path), &config)) {
+    if (baguette_mode_) {
+      LOG(INFO) << "ignoring - failed to read " << config_path;
+      return base::unexpected(CrashCollectionStatus::kFilteredOut);
+    }
+    LOG(WARNING) << "failed to read " << config_path;
     return base::ok();  // fail open
   }
   crash::VmCrashFilters filters;
   if (!google::protobuf::TextFormat::ParseFromString(config, &filters)) {
-    LOG(WARNING) << "failed to parse " << kFilterConfigPath;
+    if (baguette_mode_) {
+      LOG(INFO) << "ignoring - failed to parse " << config_path;
+      return base::unexpected(CrashCollectionStatus::kFilteredOut);
+    }
+    LOG(WARNING) << "failed to parse " << config_path;
     return base::ok();  // fail open
   }
 
-  if (filters.filters_size() > 0) {
-    base::FilePath exe_symlink =
-        paths::Get(base::StringPrintf("/proc/%d/exe", pid));
-    base::FilePath process_path;
-    if (!ReadSymbolicLink(exe_symlink, &process_path)) {
-      LOG(ERROR) << "failed to read symbolic link " << exe_symlink;
+  if (baguette_mode_ && filters.allowed_paths_size() == 0) {
+    LOG(INFO) << "ignoring - no allowed_paths configured in " << config_path;
+    return base::unexpected(CrashCollectionStatus::kFilteredOut);
+  }
+
+  if (filters.allowed_paths_size() > 0 || filters.filters_size() > 0) {
+    std::optional<base::FilePath> resolved = ResolveExecutablePath(pid);
+    if (!resolved.has_value()) {
+      if (baguette_mode_) {
+        LOG(INFO) << "ignoring - could not resolve executable path for pid "
+                  << pid;
+        return base::unexpected(CrashCollectionStatus::kFilteredOut);
+      }
       return base::ok();  // fail open
     }
-    for (auto f : filters.filters()) {
+    const base::FilePath& process_path = *resolved;
+
+    if (filters.allowed_paths_size() > 0) {
+      bool allowed = false;
+      for (const auto& allowed_entry : filters.allowed_paths()) {
+        if (allowed_entry.empty()) {
+          continue;
+        }
+        base::FilePath allowed_path(allowed_entry);
+        if (allowed_path == process_path ||
+            allowed_path.IsParent(process_path)) {
+          allowed = true;
+          break;
+        }
+      }
+      if (!allowed) {
+        LOG(INFO) << "ignoring - process " << process_path
+                  << " is not in allowed_paths";
+        return base::unexpected(CrashCollectionStatus::kFilteredOut);
+      }
+    }
+
+    for (const auto& f : filters.filters()) {
       if (!f.blocked_path().empty()) {
         auto blocked_path = base::FilePath(f.blocked_path());
         if (blocked_path.IsParent(process_path) ||

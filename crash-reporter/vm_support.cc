@@ -36,3 +36,10 @@ VmSupport* VmSupport::Get() {
   return nullptr;
 #endif  // USE_KVM_GUEST
 }
+
+void VmSupport::SetBaguetteMode(bool baguette_mode) {}
+
+std::optional<base::FilePath> VmSupport::ResolveExecutablePath(
+    pid_t pid) const {
+  return std::nullopt;
+}

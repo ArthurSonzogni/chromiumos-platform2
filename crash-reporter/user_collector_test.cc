@@ -42,6 +42,9 @@
 #include "crash-reporter/test_util.h"
 #include "crash-reporter/vm_support.h"
 #include "crash-reporter/vm_support_mock.h"
+#if USE_KVM_GUEST
+#include "crash-reporter/vm_support_proper.h"
+#endif  // USE_KVM_GUEST
 
 using base::FilePath;
 using brillo::FindLog;
@@ -127,9 +130,7 @@ class UserCollectorTest : public ::testing::Test {
 
   void TearDown() override {
     paths::SetPrefixForTesting(base::FilePath());
-#if USE_KVM_GUEST
     VmSupport::SetForTesting(nullptr);
-#endif
   }
 
   void ExpectFileEquals(const char* golden, const FilePath& file_path) {
@@ -164,9 +165,7 @@ class UserCollectorTest : public ::testing::Test {
   FilePath test_core_pattern_file_;
   FilePath test_core_pipe_limit_file_;
   base::ScopedTempDir scoped_temp_dir_;
-#if USE_KVM_GUEST
   VmSupportMock vm_support_mock_;
-#endif
 };
 
 TEST_F(UserCollectorTest, EnableOK) {
@@ -453,7 +452,61 @@ TEST_F(UserCollectorTest, GetExecutableBaseNameFromPid) {
               HasSubstr("chromeos-base/crash-reporter"));
 }
 
+TEST_F(UserCollectorTest, GetExecutableBaseNameStripsElfForVmSupport) {
+  VmSupport::SetForTesting(&vm_support_mock_);
+
+  std::string base_name;
+  base::FilePath exec_directory;
+
+  EXPECT_CALL(vm_support_mock_, ResolveExecutablePath(123))
+      .WillOnce(
+          Return(paths::Get("/opt/google/cros-containers/bin/garcon.elf")))
+      .WillOnce(Return(paths::Get("/home/user/app.elf")));
+
+  EXPECT_TRUE(collector_.GetExecutableBaseNameAndDirectoryFromPid(
+      123, &base_name, &exec_directory));
+  EXPECT_EQ("garcon", base_name);
+  EXPECT_EQ(paths::Get("/opt/google/cros-containers/bin").value(),
+            exec_directory.value());
+
+  EXPECT_TRUE(collector_.GetExecutableBaseNameAndDirectoryFromPid(
+      123, &base_name, &exec_directory));
+  EXPECT_EQ("app.elf", base_name);
+  EXPECT_EQ(paths::Get("/home/user").value(), exec_directory.value());
+}
+
 #if USE_KVM_GUEST
+TEST_F(UserCollectorTest, GetExecutableBaseNameFromPidLddtree) {
+  VmSupportProper vm_support_proper;
+  VmSupport::SetForTesting(&vm_support_proper);
+
+  FilePath cros_dir = paths::Get("/opt/google/cros-containers");
+  FilePath ld_linux = cros_dir.Append("lib/ld-linux-x86-64.so.2");
+  FilePath garcon_bin = cros_dir.Append("bin/garcon.elf");
+  ASSERT_TRUE(test_util::CreateFile(ld_linux, ""));
+  ASSERT_TRUE(test_util::CreateFile(garcon_bin, ""));
+  FilePath proc_dir = paths::Get("/proc/123");
+  ASSERT_TRUE(base::CreateDirectory(proc_dir));
+  ASSERT_TRUE(base::CreateSymbolicLink(ld_linux, proc_dir.Append("exe")));
+  ASSERT_TRUE(test_util::CreateFile(proc_dir.Append("cmdline"),
+                                    ld_linux.value() + std::string("\0", 1) +
+                                        garcon_bin.value() +
+                                        std::string("\0--server\0", 10)));
+  ASSERT_TRUE(test_util::CreateFile(
+      proc_dir.Append("maps"),
+      "55a4b8c13000-55a4b8c20000 r-xp 00001000 08:01 123 " +
+          garcon_bin.value() + "\n"));
+
+  std::string base_name;
+  FilePath exec_directory;
+  EXPECT_TRUE(collector_.GetExecutableBaseNameAndDirectoryFromPid(
+      123, &base_name, &exec_directory));
+  EXPECT_EQ("garcon", base_name);
+  EXPECT_EQ(cros_dir.Append("bin").value(), exec_directory.value());
+
+  VmSupport::SetForTesting(&vm_support_mock_);
+}
+
 TEST_F(UserCollectorTest, GetCoreToMinidumpConverterPathFallback) {
   // Without /usr/bin/core2md in test_dir_, fall back to sibling core2md.
   collector_.Initialize("/opt/google/cros-containers/bin/crash_reporter", false,
@@ -474,6 +527,26 @@ TEST_F(UserCollectorTest, GetCoreToMinidumpConverterPathFallback) {
             collector_.GetCoreToMinidumpConverterPath().value());
 }
 #endif  // USE_KVM_GUEST
+
+TEST_F(UserCollectorTest, GetPatternBaguette) {
+  collector_.Initialize("/opt/google/cros-containers/bin/crash_reporter", false,
+                        false, false);
+  collector_.set_baguette_mode(true);
+
+  std::string pattern = collector_.GetPattern(true, false);
+  EXPECT_EQ(
+      "|/opt/google/cros-containers/bin/crash_reporter --baguette "
+      "--user=%P:%s:%u:%g:%f",
+      pattern);
+  EXPECT_LT(pattern.size(), 128u);
+
+  std::string early_pattern = collector_.GetPattern(true, true);
+  EXPECT_EQ(
+      "|/opt/google/cros-containers/bin/crash_reporter --baguette --early "
+      "--log_to_stderr --user=%P:%s:%u:%g:%f",
+      early_pattern);
+  EXPECT_LT(early_pattern.size(), 128u);
+}
 
 TEST_F(UserCollectorTest, GetFirstLineWithPrefix) {
   std::vector<std::string> lines;

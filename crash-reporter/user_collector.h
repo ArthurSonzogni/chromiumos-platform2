@@ -73,6 +73,8 @@ class UserCollector : public UserCollectorBase {
     filter_path_ = filter_path;
   }
 
+  void set_baguette_mode(bool baguette_mode) { baguette_mode_ = baguette_mode; }
+
   // Normally, /proc/<pid>/cmdline uses \0 to separate args.
   static constexpr char kNormalCmdlineSeparator = '\0';
   // However, chrome subprocesses of Chrome end up with spaces separating
@@ -94,6 +96,9 @@ class UserCollector : public UserCollectorBase {
   FRIEND_TEST(UserCollectorTest, CopyOffProcFilesBadPid);
   FRIEND_TEST(UserCollectorTest, CopyOffProcFilesOK);
   FRIEND_TEST(UserCollectorTest, GetExecutableBaseNameFromPid);
+  FRIEND_TEST(UserCollectorTest, GetExecutableBaseNameStripsElfForVmSupport);
+  FRIEND_TEST(UserCollectorTest, GetExecutableBaseNameFromPidLddtree);
+  FRIEND_TEST(UserCollectorTest, GetPatternBaguette);
   FRIEND_TEST(UserCollectorTest, GetCoreToMinidumpConverterPathFallback);
   FRIEND_TEST(UserCollectorTest, GetFirstLineWithPrefix);
   FRIEND_TEST(UserCollectorTest, GetIdFromStatus);
@@ -217,6 +222,9 @@ class UserCollector : public UserCollectorBase {
 
   // Force a core2md failure for testing.
   bool core2md_failure_;
+
+  // Whether crash_reporter is running inside a Baguette VM.
+  bool baguette_mode_ = false;
 };
 
 #endif  // CRASH_REPORTER_USER_COLLECTOR_H_

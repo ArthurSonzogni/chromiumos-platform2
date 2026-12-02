@@ -70,6 +70,7 @@
 #include "crash-reporter/detailed_hardware_data.h"
 #include "crash-reporter/paths.h"
 #include "crash-reporter/util.h"
+#include "crash-reporter/vm_support.h"
 
 namespace {
 
@@ -1376,6 +1377,21 @@ bool CrashCollector::GetUptimeAtProcessStart(pid_t pid,
 
 bool CrashCollector::GetExecutableBaseNameAndDirectoryFromPid(
     pid_t pid, std::string* base_name, base::FilePath* exec_directory) {
+  if (VmSupport* vm_support = VmSupport::Get()) {
+    std::optional<base::FilePath> resolved =
+        vm_support->ResolveExecutablePath(pid);
+    if (resolved.has_value()) {
+      *exec_directory = resolved->DirName();
+      *base_name = resolved->BaseName().value();
+      const base::FilePath cros_containers_bin =
+          paths::Get("/opt/google/cros-containers/bin");
+      if (cros_containers_bin.IsParent(*resolved) &&
+          base::EndsWith(*base_name, ".elf", base::CompareCase::SENSITIVE)) {
+        base_name->resize(base_name->size() - 4);
+      }
+      return true;
+    }
+  }
   FilePath target;
   FilePath process_path = GetProcessPath(pid);
   FilePath exe_path = process_path.Append("exe");

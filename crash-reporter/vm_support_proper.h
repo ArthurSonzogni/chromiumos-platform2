@@ -6,6 +6,7 @@
 #define CRASH_REPORTER_VM_SUPPORT_PROPER_H_
 
 #include <memory>
+#include <optional>
 #include <string>
 
 #include <base/types/expected.h>
@@ -30,7 +31,12 @@ class VmSupportProper : public VmSupport {
 
   base::expected<void, CrashCollectionStatus> ShouldDump(pid_t pid) override;
 
+  void SetBaguetteMode(bool baguette_mode) override;
+
+  std::optional<base::FilePath> ResolveExecutablePath(pid_t pid) const override;
+
   static const char kFilterConfigPath[];
+  static const char kBaguetteFilterConfigPath[];
 
  private:
   friend class VmSupportProperTest;
@@ -44,6 +50,7 @@ class VmSupportProper : public VmSupport {
                        vm_tools::cicerone::CrashReport* crash_report);
 
   std::unique_ptr<vm_tools::cicerone::CrashListener::Stub> stub_;
+  bool baguette_mode_ = false;
 };
 
 #endif  // CRASH_REPORTER_VM_SUPPORT_PROPER_H_

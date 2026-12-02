@@ -5,6 +5,10 @@
 #ifndef CRASH_REPORTER_VM_SUPPORT_H_
 #define CRASH_REPORTER_VM_SUPPORT_H_
 
+#include <sys/types.h>
+
+#include <optional>
+
 #include <base/files/file_path.h>
 #include <base/types/expected.h>
 
@@ -44,6 +48,15 @@ class VmSupport {
   // if we care about this crash, and if we don't, sets the return value's
   // error() enum.
   virtual base::expected<void, CrashCollectionStatus> ShouldDump(pid_t pid) = 0;
+
+  // Enable Baguette guest mode (fail-closed allowlist filtering and Baguette
+  // guest-tools metadata paths).
+  virtual void SetBaguetteMode(bool baguette_mode);
+
+  // Resolve the executable path for |pid|, unwrapping lddtree ld-linux
+  // wrappers when possible. Returns std::nullopt if the executable path cannot
+  // be determined or fails validation.
+  virtual std::optional<base::FilePath> ResolveExecutablePath(pid_t pid) const;
 };
 
 #endif  // CRASH_REPORTER_VM_SUPPORT_H_

@@ -11,6 +11,10 @@ package crash;
 message VmCrashFilters {
   // If ANY of these filters match, don't report the crash.
   repeated VmCrashFilter filters = 1;
+
+  // If non-empty, only report crashes whose resolved executable path equals
+  // or is a child of at least one entry (evaluated before `filters`).
+  repeated string allowed_paths = 2;
 }
 
 // A single filter for crash reports. If multiple fields are set, ALL fields

@@ -56,6 +56,7 @@
 #include "crash-reporter/user_collector.h"
 #include "crash-reporter/util.h"
 #include "crash-reporter/vm_collector.h"
+#include "crash-reporter/vm_support.h"
 
 using base::FilePath;
 using base::StringPrintf;
@@ -475,6 +476,8 @@ int main(int argc, char* argv[]) {
               "OOM event in Crostini (captured via stdin)");
   DEFINE_bool(tethering_failure, false, "Report tethering failure");
   DEFINE_bool(browser_hang, false, "Report browser hang");
+  DEFINE_bool(baguette, false,
+              "Run with Baguette VM allowlist and guest-tools paths");
 
   OpenStandardFileDescriptors();
 
@@ -552,6 +555,10 @@ int main(int argc, char* argv[]) {
 
   // Now that we've processed the command line, sandbox ourselves.
   EnterSandbox(FLAGS_init || FLAGS_clean_shutdown, FLAGS_log_to_stderr);
+
+  if (VmSupport* vm_support = VmSupport::Get()) {
+    vm_support->SetBaguetteMode(FLAGS_baguette);
+  }
 
   // Decide if we should use Crash-Loop sending mode. If session_manager sees
   // several Chrome crashes in a brief period, it will log the user out. On the
@@ -653,6 +660,7 @@ int main(int argc, char* argv[]) {
 #endif  // USE_ARCPP
 
   auto user_collector = std::make_shared<UserCollector>(metrics_lib);
+  user_collector->set_baguette_mode(FLAGS_baguette);
   collectors.push_back({
       .collector = user_collector,
       .init = base::BindRepeating(&UserCollector::Initialize, user_collector,
