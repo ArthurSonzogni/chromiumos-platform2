@@ -22,12 +22,14 @@
 
 #include <base/check.h>
 #include <base/check_op.h>
+#include <base/containers/span.h>
 #include <base/files/file_path.h>
 #include <base/files/file_path_watcher.h>
 #include <base/files/file_util.h>
 #include <base/functional/bind.h>
 #include <base/functional/callback.h>
 #include <base/functional/callback_helpers.h>
+#include <base/location.h>
 #include <base/logging.h>
 #include <base/memory/ptr_util.h>
 #include <base/no_destructor.h>
@@ -39,10 +41,12 @@
 #include <base/system/sys_info.h>
 #include <base/task/single_thread_task_runner.h>
 #include <base/uuid.h>
+#include <brillo/errors/error_codes.h>
 #include <brillo/timezone/tzif_parser.h>
 #include <chromeos/constants/vm_tools.h>
 #include <chromeos/dbus/service_constants.h>
 #include <chunneld/proto_bindings/chunneld_service.pb.h>
+#include <dbus/dbus-protocol.h>
 #include <dbus/object_proxy.h>
 #include <vm_protos/proto_bindings/container_host.pb.h>
 
@@ -87,6 +91,74 @@ constexpr char kHostDomainSocket[] = "/run/vm_cicerone/client/host.sock";
 // These rate limits ensure metrics can't be reported too frequently.
 constexpr base::TimeDelta kMetricRateWindow = base::Seconds(60);
 constexpr uint32_t kMetricRateLimit = 40;
+
+// SELinux domain of vm_concierge, the sole authorized caller for VM lifecycle
+// notification and container token D-Bus methods.
+constexpr char kConciergeSecurityLabel[] = "u:r:cros_vm_concierge:s0";
+
+// Queries dbus-daemon for the kernel-authenticated LinuxSecurityLabel of
+// |connection_name| via org.freedesktop.DBus.GetConnectionCredentials.
+std::optional<std::string> GetConnectionSecurityLabel(
+    dbus::ObjectProxy* dbus_proxy, const std::string& connection_name) {
+  dbus::MethodCall method_call(DBUS_INTERFACE_DBUS, "GetConnectionCredentials");
+  dbus::MessageWriter writer(&method_call);
+  writer.AppendString(connection_name);
+
+  auto response = dbus_proxy->CallMethodAndBlock(
+      &method_call, dbus::ObjectProxy::TIMEOUT_USE_DEFAULT);
+  if (!response.has_value() || !response.value()) {
+    LOG(ERROR) << "Failed to call GetConnectionCredentials for "
+               << connection_name;
+    return std::nullopt;
+  }
+  dbus::MessageReader reader(response.value().get());
+  dbus::MessageReader array_reader(nullptr);
+  if (!reader.PopArray(&array_reader)) {
+    LOG(ERROR) << "Failed to read credentials dictionary for "
+               << connection_name;
+    return std::nullopt;
+  }
+  while (array_reader.HasMoreData()) {
+    dbus::MessageReader dict_entry_reader(nullptr);
+    if (!array_reader.PopDictEntry(&dict_entry_reader)) {
+      LOG(ERROR) << "Failed to read credentials dict entry for "
+                 << connection_name;
+      return std::nullopt;
+    }
+    std::string key;
+    if (!dict_entry_reader.PopString(&key)) {
+      LOG(ERROR) << "Failed to read credentials key for " << connection_name;
+      return std::nullopt;
+    }
+    if (key == "LinuxSecurityLabel") {
+      dbus::MessageReader variant_reader(nullptr);
+      if (!dict_entry_reader.PopVariant(&variant_reader)) {
+        LOG(ERROR) << "Failed to read LinuxSecurityLabel variant for "
+                   << connection_name;
+        return std::nullopt;
+      }
+      base::span<const uint8_t> bytes;
+      if (!variant_reader.PopArrayOfBytes(&bytes)) {
+        LOG(ERROR) << "Failed to read LinuxSecurityLabel bytes for "
+                   << connection_name;
+        return std::nullopt;
+      }
+      // LinuxSecurityLabel is populated from SO_PEERSEC as a byte array that
+      // typically includes a trailing NUL byte. Reject empty labels and labels
+      // containing embedded NUL bytes.
+      std::string label(bytes.begin(), bytes.end());
+      while (!label.empty() && label.back() == '\0') {
+        label.pop_back();
+      }
+      if (label.empty() || label.find('\0') != std::string::npos) {
+        LOG(ERROR) << "Invalid LinuxSecurityLabel for " << connection_name;
+        return std::nullopt;
+      }
+      return label;
+    }
+  }
+  return std::nullopt;
+}
 
 // Posted to a grpc thread to startup a listener service. Puts a copy of
 // the pointer to the grpc server in |server_copy| and then signals |event|.
@@ -1539,6 +1611,14 @@ bool Service::Init(
       base::BindRepeating(&Service::OnDefaultNetworkServiceChanged,
                           weak_ptr_factory_.GetWeakPtr()));
 
+  // Get the D-Bus proxy for querying peer credentials via dbus-daemon.
+  dbus_proxy_ =
+      bus_->GetObjectProxy(DBUS_SERVICE_DBUS, dbus::ObjectPath(DBUS_PATH_DBUS));
+  if (!dbus_proxy_) {
+    LOG(ERROR) << "Unable to get dbus proxy for " << DBUS_SERVICE_DBUS;
+    return false;
+  }
+
   // Get the D-Bus proxy for communicating with the crostini registry in Chrome
   // and for the URL handler service.
   vm_applications_service_proxy_ = bus_->GetObjectProxy(
@@ -1729,11 +1809,38 @@ void Service::HandleSigterm() {
   }
 }
 
-EmptyMessage Service::NotifyVmStarted(const NotifyVmStartedRequest& request) {
-  DCHECK(sequence_checker_.CalledOnValidSequence());
-  LOG(INFO) << "Received NotifyVmStarted request";
+bool CheckConciergeSender(dbus::Message* message,
+                          dbus::ObjectProxy* dbus_proxy,
+                          brillo::ErrorPtr* error) {
+  CHECK(message);
+  CHECK(dbus_proxy);
+  const std::string sender = message->GetSender();
+  if (sender.empty()) {
+    brillo::Error::AddTo(error, FROM_HERE, brillo::errors::dbus::kDomain,
+                         DBUS_ERROR_INVALID_ARGS, "Empty sender");
+    return false;
+  }
+  const std::optional<std::string> label =
+      GetConnectionSecurityLabel(dbus_proxy, sender);
+  if (label.has_value() && *label == kConciergeSecurityLabel) {
+    return true;
+  }
+  LOG(ERROR) << "Unauthorized concierge-only D-Bus caller " << sender
+             << " (label=" << label.value_or("<missing>") << ")";
+  brillo::Error::AddTo(error, FROM_HERE, brillo::errors::dbus::kDomain,
+                       DBUS_ERROR_ACCESS_DENIED, "Sender not authorized");
+  return false;
+}
 
-  EmptyMessage response;
+bool Service::NotifyVmStarted(brillo::ErrorPtr* error,
+                              dbus::Message* message,
+                              const NotifyVmStartedRequest& request,
+                              EmptyMessage* response) {
+  DCHECK(sequence_checker_.CalledOnValidSequence());
+  if (!CheckConciergeSender(message, dbus_proxy_, error)) {
+    return false;
+  }
+  LOG(INFO) << "Received NotifyVmStarted request";
 
   vms_[std::make_pair(request.owner_id(), std::move(request.vm_name()))] =
       std::make_unique<VirtualMachine>(request.cid(), request.pid(),
@@ -1743,47 +1850,55 @@ EmptyMessage Service::NotifyVmStarted(const NotifyVmStartedRequest& request) {
   if (request.cid() != 0 && (primary_owner_id_.empty() || vms_.empty())) {
     primary_owner_id_ = request.owner_id();
   }
-  return response;
+  return true;
 }
 
-EmptyMessage Service::NotifyVmStopping(const NotifyVmStoppingRequest& request) {
+bool Service::NotifyVmStopping(brillo::ErrorPtr* error,
+                               dbus::Message* message,
+                               const NotifyVmStoppingRequest& request,
+                               EmptyMessage* response) {
   DCHECK(sequence_checker_.CalledOnValidSequence());
+  if (!CheckConciergeSender(message, dbus_proxy_, error)) {
+    return false;
+  }
   LOG(INFO) << "Received NotifyVmStopping request";
-
-  EmptyMessage response;
 
   VmKey vm_key =
       std::make_pair(std::move(request.owner_id()), request.vm_name());
   auto iter = vms_.find(vm_key);
   if (iter == vms_.end()) {
     LOG(ERROR) << "Requested VM does not exist: " << request.vm_name();
-    return response;
+    return true;
   }
 
   iter->second->notify_shutdown();
 
-  return response;
+  return true;
 }
 
-EmptyMessage Service::NotifyVmStopped(const NotifyVmStoppedRequest& request) {
+bool Service::NotifyVmStopped(brillo::ErrorPtr* error,
+                              dbus::Message* message,
+                              const NotifyVmStoppedRequest& request,
+                              EmptyMessage* response) {
   DCHECK(sequence_checker_.CalledOnValidSequence());
+  if (!CheckConciergeSender(message, dbus_proxy_, error)) {
+    return false;
+  }
   LOG(INFO) << "Received NotifyVmStopped request";
-
-  EmptyMessage response;
 
   VmKey vm_key =
       std::make_pair(std::move(request.owner_id()), request.vm_name());
   auto iter = vms_.find(vm_key);
   if (iter == vms_.end()) {
     LOG(ERROR) << "Requested VM does not exist: " << request.vm_name();
-    return response;
+    return true;
   }
 
   UnregisterVmContainers(iter->second.get(), iter->first.first,
                          iter->first.second);
 
   vms_.erase(iter);
-  return response;
+  return true;
 }
 
 bool Service::SetTremplinStubOfVmForTesting(
@@ -1822,22 +1937,25 @@ void Service::DisableGrpcForTesting() {
   run_grpc_ = false;
 }
 
-ContainerTokenResponse Service::GetContainerToken(
-    const ContainerTokenRequest& request) {
+bool Service::GetContainerToken(brillo::ErrorPtr* error,
+                                dbus::Message* message,
+                                const ContainerTokenRequest& request,
+                                ContainerTokenResponse* response) {
   DCHECK(sequence_checker_.CalledOnValidSequence());
+  if (!CheckConciergeSender(message, dbus_proxy_, error)) {
+    return false;
+  }
   LOG(INFO) << "Received GetContainerToken request";
-
-  ContainerTokenResponse response;
 
   VirtualMachine* vm = FindVm(request.owner_id(), request.vm_name());
   if (!vm) {
     LOG(ERROR) << "Requested VM does not exist:" << request.vm_name();
-    return response;
+    return true;
   }
 
-  response.set_container_token(
+  response->set_container_token(
       vm->GenerateContainerToken(std::move(request.container_name())));
-  return response;
+  return true;
 }
 
 LaunchContainerApplicationResponse Service::LaunchContainerApplication(

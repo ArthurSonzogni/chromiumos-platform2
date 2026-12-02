@@ -23,6 +23,7 @@
 #include <base/memory/weak_ptr.h>
 #include <base/sequence_checker.h>
 #include <base/threading/thread.h>
+#include <brillo/errors/error.h>
 #include <brillo/process/process.h>
 #include <chromeos/dbus/service_constants.h>
 #include <dbus/bus.h>
@@ -504,18 +505,28 @@ class Service : public org::chromium::VmCiceroneInterface {
   void HandleSigterm();
 
   // Handles notification a VM is starting.
-  EmptyMessage NotifyVmStarted(const NotifyVmStartedRequest& request) override;
+  bool NotifyVmStarted(brillo::ErrorPtr* error,
+                       dbus::Message* message,
+                       const NotifyVmStartedRequest& request,
+                       EmptyMessage* response) override;
 
   // Handles a notification a VM is stopping.
-  EmptyMessage NotifyVmStopping(
-      const NotifyVmStoppingRequest& request) override;
+  bool NotifyVmStopping(brillo::ErrorPtr* error,
+                        dbus::Message* message,
+                        const NotifyVmStoppingRequest& request,
+                        EmptyMessage* response) override;
 
   // Handles a notification a VM has stopped.
-  EmptyMessage NotifyVmStopped(const NotifyVmStoppedRequest& request) override;
+  bool NotifyVmStopped(brillo::ErrorPtr* error,
+                       dbus::Message* message,
+                       const NotifyVmStoppedRequest& request,
+                       EmptyMessage* response) override;
 
   // Handles a request to get a security token to associate with a container.
-  ContainerTokenResponse GetContainerToken(
-      const ContainerTokenRequest& request) override;
+  bool GetContainerToken(brillo::ErrorPtr* error,
+                         dbus::Message* message,
+                         const ContainerTokenRequest& request,
+                         ContainerTokenResponse* response) override;
 
   // Handles a request to launch an application in a container.
   LaunchContainerApplicationResponse LaunchContainerApplication(
@@ -711,6 +722,7 @@ class Service : public org::chromium::VmCiceroneInterface {
 
   // Connection to the system bus.
   scoped_refptr<dbus::Bus> bus_;
+  dbus::ObjectProxy* dbus_proxy_ = nullptr;            // Owned by |bus_|.
   dbus::ObjectProxy* vm_applications_service_proxy_;   // Owned by |bus_|.
   dbus::ObjectProxy* url_handler_service_proxy_;       // Owned by |bus_|.
   dbus::ObjectProxy* chunneld_service_proxy_;          // Owned by |bus_|.
@@ -791,6 +803,14 @@ class Service : public org::chromium::VmCiceroneInterface {
 
   base::WeakPtrFactory<Service> weak_ptr_factory_;
 };
+
+// Verifies that the D-Bus caller of concierge-only VM lifecycle methods
+// belongs to the vm_concierge SELinux domain (u:r:cros_vm_concierge:s0). Both
+// vm_concierge and sandboxed crosvm processes share the "crosvm" Unix user, so
+// D-Bus policy alone cannot distinguish them (b/515841618).
+bool CheckConciergeSender(dbus::Message* message,
+                          dbus::ObjectProxy* dbus_proxy,
+                          brillo::ErrorPtr* error);
 
 }  // namespace vm_tools::cicerone
 

@@ -201,7 +201,8 @@
       <tp:docstring>
         Get container token.
       </tp:docstring>
-      <annotation name="org.chromium.DBus.Method.Kind" value="simple" />
+      <annotation name="org.chromium.DBus.Method.Kind" value="normal" />
+      <annotation name="org.chromium.DBus.Method.IncludeDBusMessage" value="true" />
       <arg type="ay" name="request" direction="in">
         <annotation name="org.chromium.DBus.Argument.ProtobufClass"
                     value="vm_cicerone/cicerone_service.pb.h;vm_tools::cicerone::ContainerTokenRequest"/>
@@ -355,7 +356,8 @@
       <tp:docstring>
         Concierge notifies Cicerone that VM started.
       </tp:docstring>
-      <annotation name="org.chromium.DBus.Method.Kind" value="simple" />
+      <annotation name="org.chromium.DBus.Method.Kind" value="normal" />
+      <annotation name="org.chromium.DBus.Method.IncludeDBusMessage" value="true" />
       <arg type="ay" name="request" direction="in">
         <annotation name="org.chromium.DBus.Argument.ProtobufClass"
                     value="vm_cicerone/cicerone_service.pb.h;vm_tools::cicerone::NotifyVmStartedRequest"/>
@@ -369,7 +371,8 @@
       <tp:docstring>
         Concierge notifies Cicerone that VM has stopped.
       </tp:docstring>
-      <annotation name="org.chromium.DBus.Method.Kind" value="simple" />
+      <annotation name="org.chromium.DBus.Method.Kind" value="normal" />
+      <annotation name="org.chromium.DBus.Method.IncludeDBusMessage" value="true" />
       <arg type="ay" name="request" direction="in">
         <annotation name="org.chromium.DBus.Argument.ProtobufClass"
                     value="vm_cicerone/cicerone_service.pb.h;vm_tools::cicerone::NotifyVmStoppedRequest"/>
@@ -383,7 +386,8 @@
       <tp:docstring>
         Concierge notifies Cicerone that VM started the process of stopping.
       </tp:docstring>
-      <annotation name="org.chromium.DBus.Method.Kind" value="simple" />
+      <annotation name="org.chromium.DBus.Method.Kind" value="normal" />
+      <annotation name="org.chromium.DBus.Method.IncludeDBusMessage" value="true" />
       <arg type="ay" name="request" direction="in">
         <annotation name="org.chromium.DBus.Argument.ProtobufClass"
                     value="vm_cicerone/cicerone_service.pb.h;vm_tools::cicerone::NotifyVmStoppingRequest"/>

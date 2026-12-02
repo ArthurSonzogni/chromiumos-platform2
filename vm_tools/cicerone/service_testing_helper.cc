@@ -4,17 +4,23 @@
 
 #include "vm_tools/cicerone/service_testing_helper.h"
 
+#include <cstdint>
+#include <string_view>
 #include <utility>
+#include <vector>
 
 #include <base/check.h>
 #include <base/check_op.h>
 #include <base/functional/bind.h>
 #include <base/logging.h>
 #include <base/task/single_thread_task_runner.h>
+#include <base/types/expected.h>
 #include <chromeos/constants/vm_tools.h>
 #include <chromeos/dbus/service_constants.h>
+#include <dbus/dbus-protocol.h>
 #include <dbus/error.h>
 #include <dbus/message.h>
+#include <dbus/object_path.h>
 #include <gmock/gmock.h>
 #include <vm_protos/proto_bindings/container_host.grpc.pb.h>
 #include <vm_protos/proto_bindings/tremplin.grpc.pb.h>
@@ -53,8 +59,42 @@ using ::testing::SetArgPointee;
 // Handles callbacks for CallDBus.
 void ExtractProtoFromCall(google::protobuf::MessageLite* response_proto,
                           std::unique_ptr<dbus::Response> response_param) {
+  CHECK(response_param);
+  CHECK_EQ(response_param->GetMessageType(),
+           dbus::Message::MESSAGE_METHOD_RETURN);
   dbus::MessageReader reader(response_param.get());
-  reader.PopArrayOfBytesAsProto(response_proto);
+  CHECK(reader.PopArrayOfBytesAsProto(response_proto));
+}
+
+// Handles callbacks for CallDBusExpectError.
+void ExtractErrorFromCall(std::string* error_name,
+                          std::unique_ptr<dbus::Response> response_param) {
+  CHECK(response_param);
+  CHECK_EQ(response_param->GetMessageType(), dbus::Message::MESSAGE_ERROR);
+  *error_name = response_param->GetErrorName();
+}
+
+base::expected<std::unique_ptr<dbus::Response>, dbus::Error>
+ReturnConciergeCredentials(dbus::MethodCall* method_call, int /*timeout_ms*/) {
+  method_call->SetSerial(1);
+  std::unique_ptr<dbus::Response> response =
+      dbus::Response::FromMethodCall(method_call);
+  dbus::MessageWriter writer(response.get());
+  dbus::MessageWriter array_writer(nullptr);
+  writer.OpenArray("{sv}", &array_writer);
+  dbus::MessageWriter entry_writer(nullptr);
+  array_writer.OpenDictEntry(&entry_writer);
+  entry_writer.AppendString("LinuxSecurityLabel");
+  dbus::MessageWriter variant_writer(nullptr);
+  entry_writer.OpenVariant("ay", &variant_writer);
+  constexpr std::string_view kConciergeLabel = "u:r:cros_vm_concierge:s0";
+  std::vector<uint8_t> bytes(kConciergeLabel.begin(), kConciergeLabel.end());
+  bytes.push_back('\0');
+  variant_writer.AppendArrayOfBytes(bytes);
+  entry_writer.CloseContainer(&variant_writer);
+  array_writer.CloseContainer(&entry_writer);
+  writer.CloseContainer(&array_writer);
+  return base::ok(std::move(response));
 }
 
 // Check that the signal matches what we expect when we send a TremplinReady
@@ -182,6 +222,8 @@ void ServiceTestingHelper::VerifyAndClearMockExpectations() {
       mock_crosdns_service_proxy_.get()));
   ASSERT_TRUE(testing::Mock::VerifyAndClearExpectations(
       mock_concierge_service_proxy_.get()));
+  ASSERT_TRUE(
+      testing::Mock::VerifyAndClearExpectations(mock_dbus_proxy_.get()));
 }
 
 void ServiceTestingHelper::ExpectNoDBusMessages() {
@@ -192,6 +234,9 @@ void ServiceTestingHelper::ExpectNoDBusMessages() {
       .Times(0);
   EXPECT_CALL(*mock_bus_, Send(A<DBusMessage*>(), A<uint32_t*>())).Times(0);
   EXPECT_CALL(*mock_exported_object_, SendSignal(_)).Times(0);
+  // Intentionally omit mock_dbus_proxy_ (org.freedesktop.DBus) so tests that
+  // call concierge-only D-Bus methods after ExpectNoDBusMessages() can still
+  // perform peer credential checks.
   for (const auto& object_proxy :
        {mock_vm_applications_service_proxy_, mock_url_handler_service_proxy_,
         mock_chunneld_service_proxy_, mock_crosdns_service_proxy_,
@@ -215,20 +260,38 @@ void ServiceTestingHelper::CallDBus(
     DbusCall call,
     const google::protobuf::MessageLite& request,
     google::protobuf::MessageLite* response) {
+  CHECK(response);
+  CallDBusWithResponseCallback(call, request,
+                               base::BindOnce(&ExtractProtoFromCall, response));
+}
+
+void ServiceTestingHelper::CallDBusExpectError(
+    DbusCall call,
+    const google::protobuf::MessageLite& request,
+    std::string* error_name) {
+  CHECK(error_name);
+  CallDBusWithResponseCallback(
+      call, request, base::BindOnce(&ExtractErrorFromCall, error_name));
+}
+
+void ServiceTestingHelper::CallDBusWithResponseCallback(
+    DbusCall call,
+    const google::protobuf::MessageLite& request,
+    dbus::ExportedObject::ResponseSender response_callback) {
   CHECK_GE(call, 0);
   CHECK_LT(call, kNumDbusCalls);
   CHECK(!dbus_callbacks_[call].callback.is_null());
 
   // Actual callbacks need to happen on the dbus thread.
   if (dbus_task_runner_->RunsTasksInCurrentSequence()) {
-    CallDBusOnDBusThread(call, &request, response, nullptr);
+    CallDBusOnDBusThread(call, &request, std::move(response_callback), nullptr);
   } else {
     base::WaitableEvent event(base::WaitableEvent::ResetPolicy::AUTOMATIC,
                               base::WaitableEvent::InitialState::NOT_SIGNALED);
     CHECK(dbus_task_runner_->PostTask(
         FROM_HERE, base::BindOnce(&ServiceTestingHelper::CallDBusOnDBusThread,
                                   base::Unretained(this), call, &request,
-                                  response, &event)));
+                                  std::move(response_callback), &event)));
     event.Wait();
   }
 }
@@ -236,16 +299,15 @@ void ServiceTestingHelper::CallDBus(
 void ServiceTestingHelper::CallDBusOnDBusThread(
     DbusCall call,
     const google::protobuf::MessageLite* request,
-    google::protobuf::MessageLite* response,
+    dbus::ExportedObject::ResponseSender response_callback,
     base::WaitableEvent* event) {
   dbus::MethodCall method_call(kVmCiceroneInterface,
                                dbus_callbacks_[call].method_name);
+  method_call.SetSender(":1.100");
   method_call.SetSerial(dbus_serial_);
   ++dbus_serial_;
   dbus::MessageWriter writer(&method_call);
   writer.AppendProtoAsArrayOfBytes(*request);
-  dbus::ExportedObject::ResponseSender response_callback =
-      base::BindRepeating(&ExtractProtoFromCall, response);
 
   dbus_callbacks_[call].callback.Run(&method_call,
                                      std::move(response_callback));
@@ -689,6 +751,14 @@ void ServiceTestingHelper::SetupDBus(MockType mock_type) {
         mock_bus_.get(), "", dbus::ObjectPath(kFakeServicePath));
   }
 
+  mock_dbus_proxy_ = new NiceMock<dbus::MockObjectProxy>(
+      mock_bus_.get(), DBUS_SERVICE_DBUS, dbus::ObjectPath(DBUS_PATH_DBUS));
+  // Use ON_CALL on mock_dbus_proxy_ so VerifyAndClearMockExpectations preserves
+  // default vm_concierge credentials for helper calls like
+  // PretendDefaultVmStarted.
+  ON_CALL(*mock_dbus_proxy_, CallMethodAndBlock(_, _))
+      .WillByDefault(Invoke(&ReturnConciergeCredentials));
+
   // Set up enough expectations so that Service::Init will succeed.
   EXPECT_CALL(*mock_bus_, GetExportedObject(A<const dbus::ObjectPath&>()))
       .WillOnce(Return(mock_exported_object_.get()));
@@ -699,6 +769,10 @@ void ServiceTestingHelper::SetupDBus(MockType mock_type) {
       .WillOnce(Return(true));
 
   EXPECT_CALL(*mock_bus_, Connect()).WillOnce(Return(true));
+
+  EXPECT_CALL(*mock_bus_, GetObjectProxy(DBUS_SERVICE_DBUS,
+                                         dbus::ObjectPath(DBUS_PATH_DBUS)))
+      .WillOnce(Return(mock_dbus_proxy_.get()));
 
   EXPECT_CALL(*mock_bus_,
               GetObjectProxy(vm_tools::apps::kVmApplicationsServiceName,

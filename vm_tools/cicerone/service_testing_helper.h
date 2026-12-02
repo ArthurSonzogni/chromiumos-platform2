@@ -150,6 +150,7 @@ class ServiceTestingHelper {
   dbus::MockObjectProxy& get_mock_shill_manager_proxy() {
     return *mock_shill_manager_proxy_;
   }
+  dbus::MockObjectProxy& get_mock_dbus_proxy() { return *mock_dbus_proxy_; }
 
   // Calls Mock::VerifyAndClearExpectations on all the above mocks.
   void VerifyAndClearMockExpectations();
@@ -168,6 +169,13 @@ class ServiceTestingHelper {
   void CallDBus(DbusCall call,
                 const google::protobuf::MessageLite& request,
                 google::protobuf::MessageLite* response);
+
+  // Calls a DBus callback and expects a D-Bus error response. Sets
+  // |error_name| to the returned D-Bus error name (CHECK-fails if the reply is
+  // not MESSAGE_ERROR).
+  void CallDBusExpectError(DbusCall call,
+                           const google::protobuf::MessageLite& request,
+                           std::string* error_name);
 
   void SetTremplinStub(
       const std::string& owner_id,
@@ -255,12 +263,20 @@ class ServiceTestingHelper {
   // to set up the test container.
   void PretendDefaultContainerStarted();
 
-  // Callback for CallDBus. Does the actual callback on the dbus thread. If
-  // |event| is not null, signals the event when done.
-  void CallDBusOnDBusThread(DbusCall call,
-                            const google::protobuf::MessageLite* request,
-                            google::protobuf::MessageLite* response,
-                            base::WaitableEvent* event);
+  // Shared helper for CallDBus and CallDBusExpectError. Dispatches |call| to
+  // the dbus thread and passes |response_callback| to handle the reply.
+  void CallDBusWithResponseCallback(
+      DbusCall call,
+      const google::protobuf::MessageLite& request,
+      dbus::ExportedObject::ResponseSender response_callback);
+
+  // Callback for CallDBusWithResponseCallback. Runs on the dbus thread and
+  // signals |event| when done if non-null.
+  void CallDBusOnDBusThread(
+      DbusCall call,
+      const google::protobuf::MessageLite* request,
+      dbus::ExportedObject::ResponseSender response_callback,
+      base::WaitableEvent* event);
 
   void AssertOnDBusThread();
 
@@ -309,6 +325,7 @@ class ServiceTestingHelper {
   scoped_refptr<dbus::MockObjectProxy> mock_crosdns_service_proxy_;
   scoped_refptr<dbus::MockObjectProxy> mock_concierge_service_proxy_;
   scoped_refptr<dbus::MockObjectProxy> mock_shill_manager_proxy_;
+  scoped_refptr<dbus::MockObjectProxy> mock_dbus_proxy_;
 
   // Callbacks for dbus. Index is DbusCall value for callback.
   DbusCallback dbus_callbacks_[kNumDbusCalls];
