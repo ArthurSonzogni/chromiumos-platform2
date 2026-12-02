@@ -13,13 +13,16 @@
 #include <string>
 #include <utility>
 
+#include <base/containers/span.h>
+#include <base/location.h>
 #include <base/notreached.h>
 #include <base/posix/eintr_wrapper.h>
+#include <brillo/errors/error_codes.h>
 #include <chromeos/dbus/patchpanel/dbus-constants.h>
 #include <chromeos/net-base/process_manager.h>
+#include <dbus/bus.h>
 #include <dbus/dbus-protocol.h>
 #include <dbus/object_proxy.h>
-#include <dbus/vm_concierge/dbus-constants.h>
 #include <metrics/metrics_library.h>
 #include <patchpanel/proto_bindings/patchpanel_service.pb.h>
 
@@ -43,34 +46,99 @@ base::ScopedFD Dup(const base::ScopedFD& fd) {
   return base::ScopedFD(duped_fd);
 }
 
-// Queries dbus-daemon for the Unix UID of |connection_name| via
-// org.freedesktop.DBus.GetConnectionUnixUser.
-std::optional<uid_t> GetConnectionUnixUser(dbus::Bus* bus,
-                                           const std::string& connection_name) {
+// SELinux security context (u:r:<type>:s0 from SO_PEERSEC) of vm_concierge,
+// whose domain type is defined in
+// platform2/sepolicy/policy/chromeos/cros_vm_concierge.te (no shared C++ header
+// exports SELinux context strings).
+constexpr char kConciergeSecurityLabel[] = "u:r:cros_vm_concierge:s0";
+// Dev/test-only SELinux security context whose domain type is defined in
+// platform2/sepolicy/policy/chromeos/dev/cros_ssh_session.te, used by Tast
+// tests (e.g. tast.vm.VhostUserNet) that invoke VM lifecycle RPCs directly as
+// root without vm_concierge.
+constexpr char kTastSshSessionSecurityLabel[] = "u:r:cros_ssh_session:s0";
+
+struct ConnectionCredentials {
+  std::optional<uid_t> unix_uid;
+  std::optional<std::string> security_label;
+};
+
+// Queries dbus-daemon for the kernel-authenticated peer credentials of
+// |connection_name| via org.freedesktop.DBus.GetConnectionCredentials.
+std::optional<ConnectionCredentials> GetConnectionCredentials(
+    dbus::Bus* bus, const std::string& connection_name) {
   dbus::ObjectProxy* dbus_proxy =
       bus->GetObjectProxy(DBUS_SERVICE_DBUS, dbus::ObjectPath(DBUS_PATH_DBUS));
   if (!dbus_proxy) {
     LOG(ERROR) << "Failed to get ObjectProxy for " << DBUS_SERVICE_DBUS;
     return std::nullopt;
   }
-  dbus::MethodCall method_call(DBUS_INTERFACE_DBUS, "GetConnectionUnixUser");
+  dbus::MethodCall method_call(DBUS_INTERFACE_DBUS, "GetConnectionCredentials");
   dbus::MessageWriter writer(&method_call);
   writer.AppendString(connection_name);
 
   auto response = dbus_proxy->CallMethodAndBlock(
       &method_call, dbus::ObjectProxy::TIMEOUT_USE_DEFAULT);
   if (!response.has_value() || !response.value()) {
-    LOG(ERROR) << "Failed to call GetConnectionUnixUser for "
+    LOG(ERROR) << "Failed to call GetConnectionCredentials for "
                << connection_name;
     return std::nullopt;
   }
   dbus::MessageReader reader(response.value().get());
-  uint32_t uid = 0;
-  if (!reader.PopUint32(&uid)) {
-    LOG(ERROR) << "Failed to read UID from GetConnectionUnixUser response";
+  dbus::MessageReader array_reader(nullptr);
+  if (!reader.PopArray(&array_reader)) {
+    LOG(ERROR) << "Failed to read credentials dictionary for "
+               << connection_name;
     return std::nullopt;
   }
-  return static_cast<uid_t>(uid);
+  ConnectionCredentials creds;
+  while (array_reader.HasMoreData()) {
+    dbus::MessageReader dict_entry_reader(nullptr);
+    if (!array_reader.PopDictEntry(&dict_entry_reader)) {
+      LOG(ERROR) << "Failed to read credentials dict entry for "
+                 << connection_name;
+      return std::nullopt;
+    }
+    std::string key;
+    if (!dict_entry_reader.PopString(&key)) {
+      LOG(ERROR) << "Failed to read credentials key for " << connection_name;
+      return std::nullopt;
+    }
+    if (key == "UnixUserID") {
+      uint32_t uid = 0;
+      if (!dict_entry_reader.PopVariantOfUint32(&uid)) {
+        LOG(ERROR) << "Failed to read UnixUserID from credentials for "
+                   << connection_name;
+        return std::nullopt;
+      }
+      creds.unix_uid = static_cast<uid_t>(uid);
+    } else if (key == "LinuxSecurityLabel") {
+      dbus::MessageReader variant_reader(nullptr);
+      if (!dict_entry_reader.PopVariant(&variant_reader)) {
+        LOG(ERROR) << "Failed to read LinuxSecurityLabel variant for "
+                   << connection_name;
+        return std::nullopt;
+      }
+      base::span<const uint8_t> bytes;
+      if (!variant_reader.PopArrayOfBytes(&bytes)) {
+        LOG(ERROR) << "Failed to read LinuxSecurityLabel bytes for "
+                   << connection_name;
+        return std::nullopt;
+      }
+      // LinuxSecurityLabel is populated from SO_PEERSEC as a byte array that
+      // typically includes a trailing NUL byte. Reject empty labels and labels
+      // containing embedded NUL bytes.
+      std::string label(bytes.begin(), bytes.end());
+      while (!label.empty() && label.back() == '\0') {
+        label.pop_back();
+      }
+      if (label.empty() || label.find('\0') != std::string::npos) {
+        LOG(ERROR) << "Invalid LinuxSecurityLabel for " << connection_name;
+        return std::nullopt;
+      }
+      creds.security_label = std::move(label);
+    }
+  }
+  return creds;
 }
 }  // namespace
 
@@ -120,21 +188,39 @@ bool CheckConciergeSender(dbus::Message* message,
                          DBUS_ERROR_FAILED, "Missing bus");
     return false;
   }
-  const std::string owner = bus->GetServiceOwnerAndBlock(
-      vm_tools::concierge::kVmConciergeServiceName, dbus::Bus::SUPPRESS_ERRORS);
-  if (!owner.empty() && sender == owner) {
-    return true;
+  // Verify the caller's kernel-authenticated SELinux security context rather
+  // than well-known name ownership (which another user="crosvm" process could
+  // claim if vm_concierge is restarting) or UID alone (a vhost-user-fs crosvm
+  // process may run as UID 0 in the cros_crosvm domain).
+  const std::optional<ConnectionCredentials> creds =
+      GetConnectionCredentials(bus, sender);
+  if (!creds.has_value()) {
+    LOG(ERROR) << "Unauthorized VM lifecycle caller " << sender
+               << " (failed to retrieve credentials)";
+    brillo::Error::AddTo(error, FROM_HERE, brillo::errors::dbus::kDomain,
+                         DBUS_ERROR_ACCESS_DENIED, "Sender not authorized");
+    return false;
   }
-  // Also allow root (UID 0) callers (e.g. local integration tests such as
-  // tast.vm.VhostUserNet that invoke VM startup/shutdown RPCs directly without
-  // vm_concierge).
-  const std::optional<uid_t> uid = GetConnectionUnixUser(bus, sender);
-  if (uid.has_value() && *uid == 0) {
-    return true;
+
+  const std::optional<std::string>& label = creds->security_label;
+  const std::optional<uid_t>& unix_uid = creds->unix_uid;
+  if (label.has_value()) {
+    if (*label == kConciergeSecurityLabel) {
+      return true;
+    }
+    // Also allow root (UID 0) callers in the dev/test-only cros_ssh_session
+    // domain (e.g. local integration tests such as tast.vm.VhostUserNet that
+    // invoke VM startup/shutdown RPCs directly without vm_concierge).
+    if (unix_uid.has_value() && *unix_uid == 0 &&
+        *label == kTastSshSessionSecurityLabel) {
+      return true;
+    }
   }
-  LOG(ERROR) << "Expected sender to be "
-             << vm_tools::concierge::kVmConciergeServiceName << " but got "
-             << sender;
+  const std::string label_str = label.value_or("<missing>");
+  const std::string uid_str =
+      unix_uid.has_value() ? std::to_string(*unix_uid) : "<missing>";
+  LOG(ERROR) << "Unauthorized VM lifecycle caller " << sender
+             << " (label=" << label_str << ", uid=" << uid_str << ")";
   brillo::Error::AddTo(error, FROM_HERE, brillo::errors::dbus::kDomain,
                        DBUS_ERROR_ACCESS_DENIED, "Sender not authorized");
   return false;

@@ -142,11 +142,13 @@ class PatchpanelAdaptor : public org::chromium::PatchPanelInterface,
   std::unique_ptr<Manager> manager_;
 };
 
-// Verifies that the D-Bus caller of VM startup/shutdown methods is either the
-// owner of org.chromium.VmConcierge or root (UID 0). Both vm_concierge and
-// sandboxed crosvm device processes run as the "crosvm" user (UID 299), so
-// D-Bus policy alone cannot prevent a compromised crosvm device sandbox from
-// calling VM lifecycle methods (b/524048256).
+// Verifies that the D-Bus caller of VM startup/shutdown methods is either
+// vm_concierge (SELinux domain u:r:cros_vm_concierge:s0) or a root (UID 0)
+// dev/test session (SELinux domain u:r:cros_ssh_session:s0, used by Tast
+// integration tests). Both vm_concierge and sandboxed crosvm processes share
+// the "crosvm" Unix user (UID 299), and vhost-user-fs crosvm processes may run
+// as UID 0, so D-Bus policy and service-name ownership alone are insufficient
+// (b/515841618, b/524048256).
 bool CheckConciergeSender(dbus::Message* message,
                           dbus::Bus* bus,
                           brillo::ErrorPtr* error);
