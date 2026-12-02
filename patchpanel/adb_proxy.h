@@ -68,8 +68,8 @@ class AdbProxy : public brillo::DBusDaemon {
 
   std::optional<uint32_t> arcvm_vsock_cid_;
 
-  bool dev_mode_enabled_;
-  bool adb_sideloading_enabled_;
+  bool dev_mode_enabled_ = false;
+  bool adb_sideloading_enabled_ = false;
 
   base::WeakPtrFactory<AdbProxy> weak_factory_{this};
 };

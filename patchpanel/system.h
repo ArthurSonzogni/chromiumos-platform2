@@ -130,6 +130,10 @@ class System {
   // Returns if the eBPF is enabled on the system.
   virtual bool IsEbpfEnabled() const;
 
+  // Returns true if the device booted with cros_debug=1 (developer mode or test
+  // image).
+  virtual bool IsDevModeEnabled() const;
+
   // Records the current network namespace and enters another namespace
   // identified by the input argument. Will go back to the current namespace if
   // the returned object goes out of scope. Returns nullptr on failure.

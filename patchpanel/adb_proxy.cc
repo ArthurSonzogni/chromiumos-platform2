@@ -27,13 +27,13 @@
 #include <dbus/message.h>
 #include <dbus/object_path.h>
 #include <dbus/object_proxy.h>
-#include <vboot/crossystem.h>
 
 #include "patchpanel/ipc.h"
 #include "patchpanel/message_dispatcher.h"
 #include "patchpanel/minijailed_process_runner.h"
 #include "patchpanel/net_util.h"
 #include "patchpanel/patchpanel_daemon.h"
+#include "patchpanel/system.h"
 
 namespace patchpanel {
 namespace {
@@ -43,10 +43,6 @@ constexpr int kDbusTimeoutMs = 200;
 // The maximum number of ADB sideloading query failures before stopping.
 constexpr int kAdbSideloadMaxTry = 5;
 constexpr base::TimeDelta kAdbSideloadUpdateDelay = base::Milliseconds(5000);
-
-bool IsDevModeEnabled() {
-  return VbGetSystemPropertyInt("cros_debug") == 1;
-}
 }  // namespace
 
 AdbProxy::AdbProxy(base::ScopedFD control_fd)
@@ -75,7 +71,7 @@ int AdbProxy::OnInit() {
 }
 
 void AdbProxy::InitialSetup() {
-  dev_mode_enabled_ = IsDevModeEnabled();
+  dev_mode_enabled_ = System().IsDevModeEnabled();
   if (dev_mode_enabled_) {
     return;
   }

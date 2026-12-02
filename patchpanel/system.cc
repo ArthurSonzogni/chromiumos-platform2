@@ -25,6 +25,9 @@
 #include <base/strings/stringprintf.h>
 #include <brillo/file_utils.h>
 #include <chromeos/net-base/socket.h>
+#if !defined(PATCHPANEL_NO_VBOOT)
+#include <vboot/crossystem.h>
+#endif
 
 #include "patchpanel/bpf/constants.h"
 
@@ -267,6 +270,16 @@ bool System::WriteConfigFile(base::FilePath path, std::string_view contents) {
 
 bool System::IsEbpfEnabled() const {
   return base::PathExists(base::FilePath(kBPFPath));
+}
+
+bool System::IsDevModeEnabled() const {
+#if !defined(PATCHPANEL_NO_VBOOT)
+  return VbGetSystemPropertyInt("cros_debug") == 1;
+#else
+  // Termina VM guest daemons (mcastd, ndproxyd) compile system.cc without
+  // vboot_reference and do not query host developer mode.
+  return false;
+#endif
 }
 
 std::unique_ptr<System::ScopedNS> System::EnterNetworkNS(pid_t pid) {

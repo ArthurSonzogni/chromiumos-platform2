@@ -114,6 +114,7 @@ class MockSystem : public NoopSystem {
               WriteConfigFile,
               (base::FilePath, std::string_view),
               (override));
+  MOCK_METHOD(bool, IsDevModeEnabled, (), (const, override));
 
   bool IsEbpfEnabled() const override { return true; }
 

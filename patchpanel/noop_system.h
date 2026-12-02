@@ -60,6 +60,8 @@ class NoopSystem : public System {
       std::string_view netns_name) override {
     return std::make_unique<NoopScopedNS>();
   }
+
+  bool IsDevModeEnabled() const override { return false; }
 };
 
 }  // namespace patchpanel

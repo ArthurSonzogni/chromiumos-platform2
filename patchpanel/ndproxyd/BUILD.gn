@@ -27,6 +27,9 @@ executable("ndproxyd") {
     "main.cc",
   ]
   cflags = [ "-Wconversion" ]
+
+  # Termina VM guest images do not include vboot_reference.
+  defines = [ "PATCHPANEL_NO_VBOOT" ]
   install_path = "bin"
   deps = [ ":patchpanel_ipc_protos" ]
   pkg_deps = [
