@@ -447,14 +447,27 @@ bool UserCollector::CopyPipeToCoreFile(int input_fd,
   return false;
 }
 
+base::FilePath UserCollector::GetCoreToMinidumpConverterPath() const {
+  FilePath converter_path(kCoreToMinidumpConverterPath);
+#if USE_KVM_GUEST
+  if (!base::PathExists(paths::Get(kCoreToMinidumpConverterPath))) {
+    converter_path = our_path_.empty()
+                         ? FilePath("/opt/google/cros-containers/bin/core2md")
+                         : FilePath(our_path_).DirName().Append("core2md");
+  }
+#endif  // USE_KVM_GUEST
+  return converter_path;
+}
+
 bool UserCollector::RunCoreToMinidump(const FilePath& core_path,
                                       const FilePath& procfs_directory,
                                       const FilePath& minidump_path,
                                       const FilePath& temp_directory) {
+  FilePath converter_path = GetCoreToMinidumpConverterPath();
   FilePath output_path = temp_directory.Append("output");
   brillo::ProcessImpl core2md;
   core2md.RedirectOutput(output_path);
-  core2md.AddArg(kCoreToMinidumpConverterPath);
+  core2md.AddArg(converter_path.value());
   core2md.AddArg(core_path.value());
   core2md.AddArg(procfs_directory.value());
 
@@ -470,7 +483,7 @@ bool UserCollector::RunCoreToMinidump(const FilePath& core_path,
   std::string output;
   base::ReadFileToString(output_path, &output);
   if (errorlevel != 0) {
-    LOG(ERROR) << "Problem during " << kCoreToMinidumpConverterPath
+    LOG(ERROR) << "Problem during " << converter_path.value()
                << " [result=" << errorlevel << "]: " << output;
     return false;
   }
@@ -664,53 +677,113 @@ bool IsChromeExecName(const std::string& exec) {
       // These are additional thread names seen in http://crash/
       "MediaPipeline",
       // These come from the use of base::PlatformThread::SetName() directly
-      "CrBrowserMain", "CrRendererMain", "CrUtilityMain", "CrPPAPIMain",
-      "CrPPAPIBrokerMain", "CrPluginMain", "CrWorkerMain", "CrGpuMain",
-      "BrokerEvent", "CrVideoRenderer", "CrShutdownDetector", "UsbEventHandler",
-      "CrNaClMain", "CrServiceMain",
+      "CrBrowserMain",
+      "CrRendererMain",
+      "CrUtilityMain",
+      "CrPPAPIMain",
+      "CrPPAPIBrokerMain",
+      "CrPluginMain",
+      "CrWorkerMain",
+      "CrGpuMain",
+      "BrokerEvent",
+      "CrVideoRenderer",
+      "CrShutdownDetector",
+      "UsbEventHandler",
+      "CrNaClMain",
+      "CrServiceMain",
       // These thread names come from the use of base::Thread
-      "Gamepad polling thread", "Chrome_InProcGpuThread",
-      "Chrome_DragDropThread", "Renderer::FILE", "VC manager",
-      "VideoCaptureModuleImpl", "JavaBridge", "VideoCaptureManagerThread",
-      "Geolocation", "Geolocation_wifi_provider",
-      "Device orientation polling thread", "Chrome_InProcRendererThread",
-      "NetworkChangeNotifier", "Watchdog", "inotify_reader",
-      "cf_iexplore_background_thread", "BrowserWatchdog",
-      "Chrome_HistoryThread", "Chrome_SyncThread", "Chrome_ShellDialogThread",
-      "Printing_Worker", "Chrome_SafeBrowsingThread", "SimpleDBThread",
-      "D-Bus thread", "AudioThread", "NullAudioThread", "V4L2Thread",
-      "ChromotingClientDecodeThread", "Profiling_Flush", "worker_thread_ticker",
-      "AudioMixerAlsa", "AudioMixerCras", "FakeAudioRecordingThread",
-      "CaptureThread", "Chrome_WebSocketproxyThread", "ProcessWatcherThread",
-      "Chrome_CameraThread", "import_thread", "NaCl_IOThread",
-      "Chrome_CloudPrintJobPrintThread", "Chrome_CloudPrintProxyCoreThread",
-      "DaemonControllerFileIO", "ChromotingMainThread",
-      "ChromotingEncodeThread", "ChromotingDesktopThread", "ChromotingIOThread",
-      "ChromotingFileIOThread", "Chrome_libJingle_WorkerThread",
-      "Chrome_ChildIOThread", "GLHelperThread", "RemotingHostPlugin",
+      "Gamepad polling thread",
+      "Chrome_InProcGpuThread",
+      "Chrome_DragDropThread",
+      "Renderer::FILE",
+      "VC manager",
+      "VideoCaptureModuleImpl",
+      "JavaBridge",
+      "VideoCaptureManagerThread",
+      "Geolocation",
+      "Geolocation_wifi_provider",
+      "Device orientation polling thread",
+      "Chrome_InProcRendererThread",
+      "NetworkChangeNotifier",
+      "Watchdog",
+      "inotify_reader",
+      "cf_iexplore_background_thread",
+      "BrowserWatchdog",
+      "Chrome_HistoryThread",
+      "Chrome_SyncThread",
+      "Chrome_ShellDialogThread",
+      "Printing_Worker",
+      "Chrome_SafeBrowsingThread",
+      "SimpleDBThread",
+      "D-Bus thread",
+      "AudioThread",
+      "NullAudioThread",
+      "V4L2Thread",
+      "ChromotingClientDecodeThread",
+      "Profiling_Flush",
+      "worker_thread_ticker",
+      "AudioMixerAlsa",
+      "AudioMixerCras",
+      "FakeAudioRecordingThread",
+      "CaptureThread",
+      "Chrome_WebSocketproxyThread",
+      "ProcessWatcherThread",
+      "Chrome_CameraThread",
+      "import_thread",
+      "NaCl_IOThread",
+      "Chrome_CloudPrintJobPrintThread",
+      "Chrome_CloudPrintProxyCoreThread",
+      "DaemonControllerFileIO",
+      "ChromotingMainThread",
+      "ChromotingEncodeThread",
+      "ChromotingDesktopThread",
+      "ChromotingIOThread",
+      "ChromotingFileIOThread",
+      "Chrome_libJingle_WorkerThread",
+      "Chrome_ChildIOThread",
+      "GLHelperThread",
+      "RemotingHostPlugin",
       // "PAC thread #%d",  // not easy to check because of "%d"
-      "Chrome_DBThread", "Chrome_WebKitThread", "Chrome_FileThread",
-      "Chrome_FileUserBlockingThread", "Chrome_ProcessLauncherThread",
-      "Chrome_CacheThread", "Chrome_IOThread", "Cache Thread", "File Thread",
-      "ServiceProcess_IO", "ServiceProcess_File", "extension_crash_uploader",
-      "gpu-process_crash_uploader", "plugin_crash_uploader",
+      "Chrome_DBThread",
+      "Chrome_WebKitThread",
+      "Chrome_FileThread",
+      "Chrome_FileUserBlockingThread",
+      "Chrome_ProcessLauncherThread",
+      "Chrome_CacheThread",
+      "Chrome_IOThread",
+      "Cache Thread",
+      "File Thread",
+      "ServiceProcess_IO",
+      "ServiceProcess_File",
+      "extension_crash_uploader",
+      "gpu-process_crash_uploader",
+      "plugin_crash_uploader",
       "renderer_crash_uploader",
       // These come from the use of webkit_glue::WebThreadImpl
-      "Compositor", "Browser Compositor",
+      "Compositor",
+      "Browser Compositor",
       // "WorkerPool/%d",  // not easy to check because of "%d"
       // These come from the use of base::Watchdog
-      "Startup watchdog thread Watchdog", "Shutdown watchdog thread Watchdog",
+      "Startup watchdog thread Watchdog",
+      "Shutdown watchdog thread Watchdog",
       // These come from the use of AudioDeviceThread::Start
-      "AudioDevice", "AudioInputDevice", "AudioOutputDevice",
+      "AudioDevice",
+      "AudioInputDevice",
+      "AudioOutputDevice",
       // These come from the use of MessageLoopFactory::GetMessageLoop
-      "GpuVideoDecoder", "RtcVideoDecoderThread", "PipelineThread",
-      "AudioDecoderThread", "VideoDecoderThread",
+      "GpuVideoDecoder",
+      "RtcVideoDecoderThread",
+      "PipelineThread",
+      "AudioDecoderThread",
+      "VideoDecoderThread",
       // These come from the use of MessageLoopFactory::GetMessageLoopProxy
-      "CaptureVideoDecoderThread", "CaptureVideoDecoder",
+      "CaptureVideoDecoderThread",
+      "CaptureVideoDecoder",
       // These come from the use of base::SimpleThread
       "LocalInputMonitor/%d",  // "%d" gets lopped off for kernel-supplied
       // These come from the use of base::DelegateSimpleThread
-      "ipc_channel_nacl reader thread/%d", "plugin_audio_input_thread/%d",
+      "ipc_channel_nacl reader thread/%d",
+      "plugin_audio_input_thread/%d",
       "plugin_audio_thread/%d",
       // These come from the use of base::SequencedWorkerPool
       "BrowserBlockingWorker%d/%d",  // "%d" gets lopped off for kernel-supplied

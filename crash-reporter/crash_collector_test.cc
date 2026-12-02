@@ -3084,3 +3084,28 @@ TEST_F(CrashCollectorTest, ComputeSeverity_DefaultUnspecified) {
   EXPECT_EQ(computed_severity.product_group,
             CrashCollector::Product::kUnspecified);
 }
+
+#if USE_KVM_GUEST
+TEST_F(CrashCollectorTest, GetLsbReleaseValueCrosContainersFallback) {
+  collector_.set_lsb_release_for_test(paths::Get("/etc/lsb-release"));
+  ASSERT_TRUE(test_util::CreateFile(
+      paths::Get("/opt/google/cros-containers/etc/lsb-release"),
+      "CHROMEOS_RELEASE_BOARD=tatl\n"));
+  EXPECT_EQ("tatl", collector_.GetLsbReleaseValue("CHROMEOS_RELEASE_BOARD"));
+
+  // /etc/lsb-release takes precedence if both exist.
+  ASSERT_TRUE(test_util::CreateFile(paths::Get("/etc/lsb-release"),
+                                    "CHROMEOS_RELEASE_BOARD=termina\n"));
+  EXPECT_EQ("termina", collector_.GetLsbReleaseValue("CHROMEOS_RELEASE_BOARD"));
+}
+
+TEST_F(CrashCollectorTest, LogConfigCrosContainersFallback) {
+  base::FilePath fallback_config =
+      paths::Get("/opt/google/cros-containers/etc/crash_reporter_logs.conf");
+  ASSERT_TRUE(test_util::CreateFile(fallback_config, ""));
+
+  CrashCollectorMock local_collector;
+  local_collector.Initialize(false);
+  EXPECT_EQ(fallback_config, local_collector.log_config_path_);
+}
+#endif  // USE_KVM_GUEST

@@ -357,6 +357,8 @@ class CrashCollector {
   FRIEND_TEST(CrashCollectorTest, WriteNewCompressedFile);
   FRIEND_TEST(CrashCollectorTest, WriteNewCompressedFileFailsIfFileExists);
   FRIEND_TEST(CrashCollectorTest, ComputeSeverity_DefaultUnspecified);
+  FRIEND_TEST(CrashCollectorTest, GetLsbReleaseValueCrosContainersFallback);
+  FRIEND_TEST(CrashCollectorTest, LogConfigCrosContainersFallback);
   FRIEND_TEST(UserCollectorTest, HandleSyscall);
 
   // Default value if OS version/description cannot be determined.

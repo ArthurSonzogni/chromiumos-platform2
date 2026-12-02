@@ -453,6 +453,28 @@ TEST_F(UserCollectorTest, GetExecutableBaseNameFromPid) {
               HasSubstr("chromeos-base/crash-reporter"));
 }
 
+#if USE_KVM_GUEST
+TEST_F(UserCollectorTest, GetCoreToMinidumpConverterPathFallback) {
+  // Without /usr/bin/core2md in test_dir_, fall back to sibling core2md.
+  collector_.Initialize("/opt/google/cros-containers/bin/crash_reporter", false,
+                        false, false);
+  EXPECT_EQ("/opt/google/cros-containers/bin/core2md",
+            collector_.GetCoreToMinidumpConverterPath().value());
+
+  collector_.Initialize("/custom/bin/crash_reporter", false, false, false);
+  EXPECT_EQ("/custom/bin/core2md",
+            collector_.GetCoreToMinidumpConverterPath().value());
+
+  collector_.Initialize("", false, false, false);
+  EXPECT_EQ("/opt/google/cros-containers/bin/core2md",
+            collector_.GetCoreToMinidumpConverterPath().value());
+
+  ASSERT_TRUE(test_util::CreateFile(paths::Get("/usr/bin/core2md"), ""));
+  EXPECT_EQ("/usr/bin/core2md",
+            collector_.GetCoreToMinidumpConverterPath().value());
+}
+#endif  // USE_KVM_GUEST
+
 TEST_F(UserCollectorTest, GetFirstLineWithPrefix) {
   std::vector<std::string> lines;
   std::string line;
@@ -1041,15 +1063,14 @@ class ShouldCaptureEarlyChromeCrashTest : public UserCollectorTest {
         << ": " << base::File::ErrorToString(cmdline_file.error_details());
 
     for (const std::string& arg : cmdline) {
-      CHECK(cmdline_file.WriteAtCurrentPos(base::as_byte_span(arg)) ==
-            arg.length());
-      CHECK(cmdline_file.WriteAtCurrentPos(
-                base::byte_span_from_ref(cmdline_separator)) == 1u);
+      CHECK(cmdline_file.WriteAtCurrentPosAndCheck(base::as_byte_span(arg)));
+      CHECK(cmdline_file.WriteAtCurrentPosAndCheck(
+          base::byte_span_from_ref(cmdline_separator)));
     }
     // Both Chrome and normal processes end with an extra \0.
     const char kNulByte = '\0';
-    CHECK(cmdline_file.WriteAtCurrentPos(base::byte_span_from_ref(kNulByte)) ==
-          1u);
+    CHECK(cmdline_file.WriteAtCurrentPosAndCheck(
+        base::byte_span_from_ref(kNulByte)));
   }
 
   // The fake pid of the browser process which is still in early startup.

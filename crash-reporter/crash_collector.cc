@@ -588,6 +588,16 @@ void CrashCollector::Initialize(bool early) {
     AddCrashMetaUploadData(kEarlyCrashKey, "true");
     system_crash_path_ = base::FilePath(paths::kSystemRunCrashDirectory);
   }
+#if USE_KVM_GUEST
+  if (log_config_path_ == FilePath(kDefaultLogConfig) &&
+      !base::PathExists(paths::Get(kDefaultLogConfig))) {
+    base::FilePath cros_containers_log_config =
+        paths::Get("/opt/google/cros-containers/etc/crash_reporter_logs.conf");
+    if (base::PathExists(cros_containers_log_config)) {
+      log_config_path_ = cros_containers_log_config;
+    }
+  }
+#endif  // USE_KVM_GUEST
 }
 
 bool CrashCollector::TrySetUpDBus() {
@@ -1093,9 +1103,15 @@ CrashCollector::GetCrashDirectoryInfoOld(uid_t process_euid,
   *directory_owner = constants::kRootUid;
   if (!brillo::userdb::GetGroupInfo(constants::kCrashGroupName,
                                     directory_group)) {
+#if USE_KVM_GUEST
+    PLOG(WARNING) << "Couldn't look up group " << constants::kCrashGroupName
+                  << "; falling back to root";
+    *directory_group = kRootGroup;
+#else
     PLOG(ERROR) << "Couldn't look up group " << constants::kCrashGroupName;
     return base::unexpected(
         CrashCollectionStatus::kFailedCrashGroupNameGroupInfoForOld);
+#endif  // USE_KVM_GUEST
   }
   return system_crash_path_;
 }
@@ -1182,9 +1198,15 @@ CrashCollector::GetCrashDirectoryInfoNew(uid_t process_euid,
   *can_create_or_fix = true;
   if (!brillo::userdb::GetGroupInfo(constants::kCrashGroupName,
                                     directory_group)) {
+#if USE_KVM_GUEST
+    PLOG(WARNING) << "Couldn't look up group " << constants::kCrashGroupName
+                  << "; falling back to root";
+    *directory_group = kRootGroup;
+#else
     PLOG(ERROR) << "Couldn't look up group " << constants::kCrashGroupName;
     return base::unexpected(
         CrashCollectionStatus::kFailedCrashGroupNameGroupInfo);
+#endif  // USE_KVM_GUEST
   }
   return system_crash_path_;
 }
@@ -1262,12 +1284,14 @@ CrashCollectionStatus CrashCollector::GetCreatedCrashDirectoryByEuid(
     return CrashCollectionStatus::kSuccess;
   }
 
-  uid_t default_user_id;
+  uid_t default_user_id = constants::kRootUid;
+#if !USE_KVM_GUEST
   if (!brillo::userdb::GetUserInfo(kDefaultUserName, &default_user_id,
                                    nullptr)) {
     LOG(ERROR) << "Could not find default user info";
     return CrashCollectionStatus::kGetDefaultUserInfoFailed;
   }
+#endif  // !USE_KVM_GUEST
 
   mode_t directory_mode;
   uid_t directory_owner;
@@ -1750,6 +1774,9 @@ std::string CrashCollector::GetLsbReleaseValue(const std::string& key) const {
   if (use_saved_lsb_) {
     directories.insert(directories.begin(), crash_reporter_state_path_);
   }
+#if USE_KVM_GUEST
+  directories.push_back(paths::Get("/opt/google/cros-containers/etc"));
+#endif  // USE_KVM_GUEST
 
   std::string value;
   if (util::GetCachedKeyValue(lsb_release_.BaseName(), key, directories,
@@ -2179,8 +2206,14 @@ bool CrashCollector::InitializeSystemCrashDirectories(bool early) {
     gid_t directory_group;
     if (!brillo::userdb::GetGroupInfo(constants::kCrashGroupName,
                                       &directory_group)) {
+#if USE_KVM_GUEST
+      PLOG(WARNING) << "Group " << constants::kCrashGroupName
+                    << " doesn't exist; falling back to root";
+      directory_group = kRootGroup;
+#else
       PLOG(ERROR) << "Group " << constants::kCrashGroupName << " doesn't exist";
       return false;
+#endif  // USE_KVM_GUEST
     }
     if (!CreateDirectoryWithSettings(
             FilePath(paths::kSystemCrashDirectory), kSystemCrashDirectoryMode,

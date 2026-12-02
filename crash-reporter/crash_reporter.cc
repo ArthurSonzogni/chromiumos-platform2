@@ -76,6 +76,7 @@ bool TouchFile(const FilePath& file_path) {
   return base::WriteFile(file_path, "");
 }
 
+#if !USE_KVM_GUEST
 bool SetUpLockFile() {
   base::FilePath lock_file = paths::Get(paths::kCrashSenderLockFile);
   if (!TouchFile(lock_file)) {
@@ -87,6 +88,7 @@ bool SetUpLockFile() {
   return util::SetGroupAndPermissions(lock_file, constants::kCrashGroupName,
                                       /*execute=*/false);
 }
+#endif  // !USE_KVM_GUEST
 
 // Set up necessary crash reporter state.
 // This function will change ownership and permissions on many files (to allow
@@ -94,6 +96,7 @@ bool SetUpLockFile() {
 // Return true on success.
 bool InitializeSystem(std::shared_ptr<UserCollector> user_collector,
                       bool early) {
+#if !USE_KVM_GUEST
   // Try to create the lock file for crash_sender. Creating this early ensures
   // that no one else can make a directory or such with this name. If the lock
   // file isn't a normal file, crash_sender will never work correctly.
@@ -101,6 +104,7 @@ bool InitializeSystem(std::shared_ptr<UserCollector> user_collector,
     LOG(ERROR) << "Couldn't set up lock file";
     return false;
   }
+#endif  // !USE_KVM_GUEST
 
   // Set up all the common crash state directories first.  If we can't guarantee
   // these basic paths, just give up & don't turn on anything else.
@@ -108,11 +112,13 @@ bool InitializeSystem(std::shared_ptr<UserCollector> user_collector,
     return false;
   }
 
+#if !USE_KVM_GUEST
   // Set up metrics flag directory. Returns with non-zero if we cannot create
   // it.
   if (!CrashCollector::InitializeSystemMetricsDirectories()) {
     return false;
   }
+#endif  // !USE_KVM_GUEST
 
   return user_collector->Enable(early);
 }
@@ -268,11 +274,13 @@ void EnterSandbox(bool write_proc, bool log_to_stderr) {
   minijail_remount_mode(j, MS_SLAVE);
   minijail_mount_tmp(j);
   minijail_mount_dev(j);
-  if (!log_to_stderr) {
+  if (!log_to_stderr && base::PathExists(paths::Get("/dev/log"))) {
     minijail_bind(j, "/dev/log", "/dev/log", 0);
   }
   // Allow access to kmsg for unclean shutdown collector to write to kernel log.
-  minijail_bind(j, "/dev/kmsg", "/dev/kmsg", 0);
+  if (base::PathExists(paths::Get("/dev/kmsg"))) {
+    minijail_bind(j, "/dev/kmsg", "/dev/kmsg", 0);
+  }
   // Allow access to /dev/cros_ec for ectool.
   if (base::PathExists(paths::Get(ec::kCrosEcPath))) {
     minijail_bind(j, ec::kCrosEcPath, ec::kCrosEcPath, 0);

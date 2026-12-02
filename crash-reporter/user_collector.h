@@ -94,6 +94,7 @@ class UserCollector : public UserCollectorBase {
   FRIEND_TEST(UserCollectorTest, CopyOffProcFilesBadPid);
   FRIEND_TEST(UserCollectorTest, CopyOffProcFilesOK);
   FRIEND_TEST(UserCollectorTest, GetExecutableBaseNameFromPid);
+  FRIEND_TEST(UserCollectorTest, GetCoreToMinidumpConverterPathFallback);
   FRIEND_TEST(UserCollectorTest, GetFirstLineWithPrefix);
   FRIEND_TEST(UserCollectorTest, GetIdFromStatus);
   FRIEND_TEST(UserCollectorTest, GetRustSignature);
@@ -131,6 +132,7 @@ class UserCollector : public UserCollectorBase {
   bool ShouldCaptureEarlyChromeCrash(const std::string& exec, pid_t pid);
 
   std::string GetPattern(bool enabled, bool early) const;
+  base::FilePath GetCoreToMinidumpConverterPath() const;
   bool SetUpInternal(bool enabled, bool early);
 
   bool CopyOffProcFiles(pid_t pid, const base::FilePath& container_dir);
