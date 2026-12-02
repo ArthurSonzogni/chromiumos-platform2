@@ -2,11 +2,14 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-#include <gtest/gtest.h>
+#include "vm_tools/cicerone/crash_listener_impl.h"
+
 #include <map>
+#include <optional>
 #include <string>
 
-#include "vm_tools/cicerone/crash_listener_impl.h"
+#include <gtest/gtest.h>
+
 #include "vm_tools/cicerone/service.h"
 #include "vm_tools/cicerone/service_testing_helper.h"
 
@@ -56,13 +59,51 @@ TEST_F(CrashListenerImplTest, CorrectMetadataChanged) {
 
   // Act
   google::protobuf::Map<std::string, std::string> modified_md =
-      crash_listener.ModifyCrashReport(&cr).metadata();
+      crash_listener.ModifyCrashReport(&cr, std::nullopt).metadata();
 
   // Assert
   EXPECT_EQ(modified_md["upload_var_lsb-release"],
             "15309.0.0 (Test Build - root) developer-build volteer");
   EXPECT_EQ(modified_md["upload_var_cros_milestone"], "111");
   EXPECT_EQ(modified_md["upload_var_channel"], "test");
+}
+
+TEST_F(CrashListenerImplTest, SetsUploadVarVmType) {
+  ServiceTestingHelper test_framework(ServiceTestingHelper::NORMAL_MOCKS);
+  test_framework.SetUpDefaultVmAndContainer();
+  test_framework.ExpectNoDBusMessages();
+  CrashListenerMock crash_listener(
+      test_framework.get_service().GetWeakPtrForTesting());
+
+  ON_CALL(crash_listener, GetLsbReleaseValue(_))
+      .WillByDefault(testing::Return("unknown"));
+
+  CrashReport cr;
+  (*cr.mutable_metadata())["upload_var_vm_type"] = "guest_fallback";
+
+  // Authoritative host VmType overwrites fallback for BAGUETTE and TERMINA.
+  CrashListenerImpl::VmInfo baguette_info{
+      .pid = 100,
+      .type = vm_tools::apps::VmType::BAGUETTE,
+      .is_stopping = false,
+  };
+  auto modified_baguette =
+      crash_listener.ModifyCrashReport(&cr, baguette_info).metadata();
+  EXPECT_EQ(modified_baguette["upload_var_vm_type"], "baguette");
+
+  CrashListenerImpl::VmInfo termina_info{
+      .pid = 101,
+      .type = vm_tools::apps::VmType::TERMINA,
+      .is_stopping = false,
+  };
+  auto modified_termina =
+      crash_listener.ModifyCrashReport(&cr, termina_info).metadata();
+  EXPECT_EQ(modified_termina["upload_var_vm_type"], "termina");
+
+  // Unknown VM info preserves guest-supplied metadata (or leaves empty).
+  auto modified_unknown =
+      crash_listener.ModifyCrashReport(&cr, std::nullopt).metadata();
+  EXPECT_EQ(modified_unknown["upload_var_vm_type"], "guest_fallback");
 }
 
 }  // namespace cicerone

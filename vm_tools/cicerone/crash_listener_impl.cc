@@ -117,10 +117,11 @@ grpc::Status CrashListenerImpl::SendCrashReport(grpc::ServerContext* ctx,
     return {grpc::UNKNOWN, "Failed to unset CLOEXEC on read end of pipe"};
   }
 
+  std::optional<VmInfo> vm_info = GetVmInfoForContext(ctx);
   brillo::ProcessImpl crash_reporter;
   crash_reporter.AddArg("/sbin/crash_reporter");
   crash_reporter.AddArg("--vm_crash");
-  if (auto vm_info = GetVmInfoForContext(ctx)) {
+  if (vm_info) {
     crash_reporter.AddArg(base::StringPrintf("--vm_pid=%d", vm_info->pid));
   }
   crash_reporter.BindFd(read.get(), 0 /* stdin */);
@@ -138,7 +139,7 @@ grpc::Status CrashListenerImpl::SendCrashReport(grpc::ServerContext* ctx,
   // Some VMs may not have the correct channel/milestone info populated
   // correctly since it is not correct in the VM's /etc/lsb-release.
   // Modify it here before it gets sent.
-  CrashReport modified_cr = ModifyCrashReport(crash_report);
+  CrashReport modified_cr = ModifyCrashReport(crash_report, vm_info);
   if (!google::protobuf::TextFormat::Print(modified_cr, &output)) {
     return {grpc::INVALID_ARGUMENT, "Failed to print CrashReport protobuf"};
   }
@@ -158,7 +159,7 @@ grpc::Status CrashListenerImpl::SendCrashReport(grpc::ServerContext* ctx,
 }
 
 CrashReport CrashListenerImpl::ModifyCrashReport(
-    const CrashReport* crash_report) {
+    const CrashReport* crash_report, const std::optional<VmInfo>& vm_info) {
   CrashReport modified_cr = *crash_report;
   std::string channel = GetLsbReleaseValue("CHROMEOS_RELEASE_TRACK");
   channel = channel.substr(0, channel.find("-"));
@@ -170,6 +171,10 @@ CrashReport CrashListenerImpl::ModifyCrashReport(
       GetLsbReleaseValue("CHROMEOS_RELEASE_CHROME_MILESTONE");
   (*modified_cr.mutable_metadata())["upload_var_lsb-release"] =
       GetLsbReleaseValue("CHROMEOS_RELEASE_DESCRIPTION");
+  if (vm_info.has_value()) {
+    (*modified_cr.mutable_metadata())["upload_var_vm_type"] =
+        base::ToLowerASCII(vm_tools::apps::VmType_Name(vm_info->type));
+  }
   return modified_cr;
 }
 

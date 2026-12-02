@@ -50,11 +50,14 @@ class CrashListenerImpl : public CrashListener::Service {
   };
 
   FRIEND_TEST(CrashListenerImplTest, CorrectMetadataChanged);
+  FRIEND_TEST(CrashListenerImplTest, SetsUploadVarVmType);
   std::optional<VmInfo> GetVmInfoForContext(grpc::ServerContext* ctx);
   std::optional<VmInfo> GetVmInfoForCid(uint32_t cid);
 
-  // Returns a modified copy of crash_report with channel and milestone
-  CrashReport ModifyCrashReport(const CrashReport* crash_report);
+  // Returns a modified copy of crash_report with channel, milestone, and VM
+  // type metadata updated from the host and VM info.
+  CrashReport ModifyCrashReport(const CrashReport* crash_report,
+                                const std::optional<VmInfo>& vm_info);
 
   virtual std::string GetLsbReleaseValue(std::string key);
 
