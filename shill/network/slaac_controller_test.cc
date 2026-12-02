@@ -367,6 +367,61 @@ TEST_F(SLAACControllerTest, IPv6AddressChanged) {
                                        net_base::IPv6CIDR(kTestIPAddress4)}));
 }
 
+TEST_F(SLAACControllerTest, IPv6AddressPreferGUAOverULA) {
+  const auto kGuaStable =
+      *net_base::IPv6CIDR::CreateFromCIDRString("2001:db8:1::1/64");
+  const auto kGuaTemp =
+      *net_base::IPv6CIDR::CreateFromCIDRString("2001:db8:1::2/64");
+  const auto kUlaFdTemp =
+      *net_base::IPv6CIDR::CreateFromCIDRString("fd00:1234::1/64");
+  const auto kUlaFcTemp =
+      *net_base::IPv6CIDR::CreateFromCIDRString("fc00:1234::1/64");
+
+  // Add GUA stable and GUA temporary addresses.
+  EXPECT_CALL(*this, UpdateCallback(SLAACController::UpdateType::kAddress))
+      .Times(2);
+  SendRTNLMessage(*BuildAddressMessage(net_base::RTNLMessage::kModeAdd,
+                                       net_base::IPCIDR(kGuaStable), 0,
+                                       RT_SCOPE_UNIVERSE));
+  SendRTNLMessage(*BuildAddressMessage(net_base::RTNLMessage::kModeAdd,
+                                       net_base::IPCIDR(kGuaTemp),
+                                       IFA_F_TEMPORARY, RT_SCOPE_UNIVERSE));
+  EXPECT_EQ(slaac_controller_.GetNetworkConfig().ipv6_addresses,
+            std::vector<net_base::IPv6CIDR>({kGuaTemp, kGuaStable}));
+
+  // Adding newer ULA temporary addresses (both fd00::/8 and fc00::/8) must not
+  // preempt the non-deprecated GUA addresses (RFC 6724).
+  EXPECT_CALL(*this, UpdateCallback(SLAACController::UpdateType::kAddress))
+      .Times(2);
+  SendRTNLMessage(*BuildAddressMessage(net_base::RTNLMessage::kModeAdd,
+                                       net_base::IPCIDR(kUlaFdTemp),
+                                       IFA_F_TEMPORARY, RT_SCOPE_UNIVERSE));
+  SendRTNLMessage(*BuildAddressMessage(net_base::RTNLMessage::kModeAdd,
+                                       net_base::IPCIDR(kUlaFcTemp),
+                                       IFA_F_TEMPORARY, RT_SCOPE_UNIVERSE));
+  EXPECT_EQ(slaac_controller_.GetNetworkConfig().ipv6_addresses,
+            std::vector<net_base::IPv6CIDR>(
+                {kGuaTemp, kGuaStable, kUlaFcTemp, kUlaFdTemp}));
+
+  // Non-deprecated still takes precedence over deprecated (RFC 6724 Rule 3
+  // before Rule 6): deprecating only kGuaTemp leaves kGuaStable ahead of the
+  // ULAs, and deprecating kGuaStable moves the non-deprecated ULAs ahead.
+  EXPECT_CALL(*this, UpdateCallback(SLAACController::UpdateType::kAddress))
+      .Times(2);
+  SendRTNLMessage(*BuildAddressMessage(
+      net_base::RTNLMessage::kModeAdd, net_base::IPCIDR(kGuaTemp),
+      IFA_F_TEMPORARY | IFA_F_DEPRECATED, RT_SCOPE_UNIVERSE));
+  EXPECT_EQ(slaac_controller_.GetNetworkConfig().ipv6_addresses,
+            std::vector<net_base::IPv6CIDR>(
+                {kGuaStable, kUlaFcTemp, kUlaFdTemp, kGuaTemp}));
+  SendRTNLMessage(*BuildAddressMessage(net_base::RTNLMessage::kModeAdd,
+                                       net_base::IPCIDR(kGuaStable),
+                                       IFA_F_DEPRECATED, RT_SCOPE_UNIVERSE));
+  EXPECT_EQ(slaac_controller_.GetNetworkConfig().ipv6_addresses,
+            std::vector<net_base::IPv6CIDR>(
+                {kUlaFcTemp, kUlaFdTemp, kGuaTemp, kGuaStable}));
+}
+
 TEST_F(SLAACControllerTest, StartIPv6Flags) {
   EXPECT_CALL(proc_fs_, SetIPFlag(net_base::IPFamily::kIPv6, "accept_dad", "1"))
       .WillOnce(Return(true));

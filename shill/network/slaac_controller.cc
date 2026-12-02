@@ -26,7 +26,7 @@ namespace shill {
 
 namespace {
 constexpr base::TimeDelta kNoPrefixTimeOut = base::Seconds(2);
-}
+}  // namespace
 
 // Infinity lifetime, defined in rfc8106, section-5.1.
 #define ND_OPT_LIFETIME_INFINITY 0xFFFFFFFF
@@ -180,21 +180,32 @@ void SLAACController::AddressMsgHandler(const net_base::RTNLMessage& msg) {
     }
   }
 
-  // Sort slaac_addresses_ to match the kernel's preference so the primary
-  // address always comes at top. Note that this order is based on the premise
-  // that we set net.ipv6.conf.use_tempaddr = 2.
+  // Sort slaac_addresses_ to match the kernel's RFC 6724 preference for
+  // internet-bound traffic so the primary address always comes at top. Note
+  // that this order is based on the premise that we set
+  // net.ipv6.conf.use_tempaddr = 2.
   static struct {
     bool operator()(const AddressData& a, const AddressData& b) const {
-      // Prefer non-deprecated addresses to deprecated addresses to match the
-      // kernel's preference.
+      // Prefer non-deprecated addresses to deprecated addresses (RFC 6724
+      // Section 5, Rule 3).
       if (!(a.flags & IFA_F_DEPRECATED) && (b.flags & IFA_F_DEPRECATED)) {
         return true;
       }
       if (!(b.flags & IFA_F_DEPRECATED) && (a.flags & IFA_F_DEPRECATED)) {
         return false;
       }
-      // Prefer temporary addresses to non-temporary addresses to match the
-      // kernel's preference.
+      // Prefer global unicast (non-ULA) addresses to ULA (fc00::/7) addresses
+      // (RFC 6724 Section 2.1 policy table and Section 5, Rule 6).
+      const bool a_is_ula = a.cidr.address().IsUniqueLocal();
+      const bool b_is_ula = b.cidr.address().IsUniqueLocal();
+      if (!a_is_ula && b_is_ula) {
+        return true;
+      }
+      if (a_is_ula && !b_is_ula) {
+        return false;
+      }
+      // Prefer temporary addresses to non-temporary addresses (RFC 6724
+      // Section 5, Rule 7).
       if ((a.flags & IFA_F_TEMPORARY) && !(b.flags & IFA_F_TEMPORARY)) {
         return true;
       }
