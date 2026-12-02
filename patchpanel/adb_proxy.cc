@@ -16,9 +16,9 @@
 
 #include <base/functional/bind.h>
 #include <base/logging.h>
+#include <base/memory/ptr_util.h>
 #include <base/strings/string_number_conversions.h>
 #include <base/strings/stringprintf.h>
-#include <base/task/single_thread_task_runner.h>
 #include <brillo/key_value_store.h>
 #include <chromeos/dbus/service_constants.h>
 #include <chromeos/net-base/byte_utils.h>
@@ -40,18 +40,37 @@ namespace {
 constexpr uint32_t kVsockPort = 5555;
 constexpr int kMaxConn = 16;
 constexpr int kDbusTimeoutMs = 200;
-// The maximum number of ADB sideloading query failures before stopping.
-constexpr int kAdbSideloadMaxTry = 5;
-constexpr base::TimeDelta kAdbSideloadUpdateDelay = base::Milliseconds(5000);
 }  // namespace
 
 AdbProxy::AdbProxy(base::ScopedFD control_fd)
-    : msg_dispatcher_(std::move(control_fd)), arcvm_vsock_cid_(std::nullopt) {
+    : AdbProxy(std::move(control_fd),
+               kAdbProxyTcpListenPort,
+               System().IsDevModeEnabled()) {}
+
+AdbProxy::AdbProxy(base::ScopedFD control_fd,
+                   uint16_t listen_port,
+                   bool dev_mode_enabled)
+    : listen_port_(listen_port),
+      msg_dispatcher_(std::move(control_fd)),
+      arcvm_vsock_cid_(std::nullopt),
+      dev_mode_enabled_(dev_mode_enabled) {
   msg_dispatcher_.RegisterFailureHandler(base::BindRepeating(
       &AdbProxy::OnParentProcessExit, weak_factory_.GetWeakPtr()));
 
   msg_dispatcher_.RegisterMessageHandler(base::BindRepeating(
       &AdbProxy::OnGuestMessage, weak_factory_.GetWeakPtr()));
+}
+
+// static
+std::unique_ptr<AdbProxy> AdbProxy::CreateForTesting(
+    base::ScopedFD control_fd,
+    scoped_refptr<dbus::Bus> bus,
+    uint16_t listen_port,
+    bool dev_mode_enabled) {
+  auto proxy = base::WrapUnique(
+      new AdbProxy(std::move(control_fd), listen_port, dev_mode_enabled));
+  proxy->bus_ = std::move(bus);
+  return proxy;
 }
 
 AdbProxy::~AdbProxy() = default;
@@ -63,19 +82,7 @@ int AdbProxy::OnInit() {
     return EX_OSERR;
   }
   EnterChildProcessJail();
-  // Run after DBusDaemon::OnInit().
-  base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
-      FROM_HERE,
-      base::BindOnce(&AdbProxy::InitialSetup, weak_factory_.GetWeakPtr()));
   return DBusDaemon::OnInit();
-}
-
-void AdbProxy::InitialSetup() {
-  dev_mode_enabled_ = System().IsDevModeEnabled();
-  if (dev_mode_enabled_) {
-    return;
-  }
-  CheckAdbSideloadingStatus(/*num_try=*/0);
 }
 
 void AdbProxy::Reset() {
@@ -154,6 +161,17 @@ void AdbProxy::OnGuestMessage(const SubprocessMessage& root_msg) {
     return;
   }
 
+  if (msg.type() == GuestMessage::TERMINA_VM ||
+      msg.type() == GuestMessage::BRUSCHETTA_VM) {
+    // Re-check ADB sideloading status when a Crostini/Bruschetta VM starts in
+    // case ARCVM was already running before sideloading was enabled during the
+    // pre-login confirmation screen.
+    if (msg.event() == GuestMessage::START && arcvm_vsock_cid_.has_value()) {
+      Listen();
+    }
+    return;
+  }
+
   if (msg.type() != GuestMessage::ARC_VM) {
     return;
   }
@@ -185,12 +203,17 @@ void AdbProxy::OnGuestMessage(const SubprocessMessage& root_msg) {
 }
 
 void AdbProxy::Listen() {
-  // Only start listening on either developer mode or sideloading on.
-  if (!dev_mode_enabled_ && !adb_sideloading_enabled_) {
-    return;
-  }
   // ADB proxy is already listening.
   if (src_) {
+    return;
+  }
+  // Only start listening on either developer mode or sideloading on.
+  if (!dev_mode_enabled_ && !adb_sideloading_enabled_) {
+    adb_sideloading_enabled_ = QueryAdbSideloadingStatus();
+  }
+  if (!dev_mode_enabled_ && !adb_sideloading_enabled_) {
+    LOG(INFO) << "Chrome OS is not in developer mode and ADB sideloading is "
+                 "not enabled. ADB proxy is not listening";
     return;
   }
   // Listen on IPv4 and IPv6. Listening on AF_INET explicitly is not needed
@@ -211,7 +234,7 @@ void AdbProxy::Listen() {
   }
   struct sockaddr_in6 addr = {0};
   addr.sin6_family = AF_INET6;
-  addr.sin6_port = htons(kAdbProxyTcpListenPort);
+  addr.sin6_port = htons(listen_port_);
   addr.sin6_addr = in6addr_any;
   if (!src->Bind((const struct sockaddr*)&addr, sizeof(addr))) {
     PLOG(ERROR) << "Cannot bind source socket to " << addr;
@@ -232,11 +255,9 @@ void AdbProxy::Listen() {
   return;
 }
 
-void AdbProxy::CheckAdbSideloadingStatus(int num_try) {
-  if (num_try >= kAdbSideloadMaxTry) {
-    LOG(WARNING) << "Failed to get ADB sideloading status after " << num_try
-                 << " tries. ADB sideloading will not work";
-    return;
+bool AdbProxy::QueryAdbSideloadingStatus() {
+  if (!bus_) {
+    return false;
   }
 
   dbus::ObjectProxy* proxy = bus_->GetObjectProxy(
@@ -248,26 +269,17 @@ void AdbProxy::CheckAdbSideloadingStatus(int num_try) {
       proxy->CallMethodAndBlock(&method_call, kDbusTimeoutMs);
 
   if (!dbus_response.has_value() || !dbus_response.value()) {
-    base::SingleThreadTaskRunner::GetCurrentDefault()->PostDelayedTask(
-        FROM_HERE,
-        base::BindOnce(&AdbProxy::CheckAdbSideloadingStatus,
-                       weak_factory_.GetWeakPtr(), num_try + 1),
-        kAdbSideloadUpdateDelay);
-    return;
+    LOG(WARNING) << __func__ << ": Failed to query ADB sideloading status";
+    return false;
   }
 
   dbus::MessageReader reader(dbus_response.value().get());
-  reader.PopBool(&adb_sideloading_enabled_);
-  if (!adb_sideloading_enabled_) {
-    LOG(INFO) << "Chrome OS is not in developer mode and ADB sideloading is "
-                 "not enabled. ADB proxy is not listening";
-    return;
+  bool enabled = false;
+  if (!reader.PopBool(&enabled)) {
+    LOG(ERROR) << __func__ << ": Failed to parse QueryAdbSideload response";
+    return false;
   }
-
-  // If ADB sideloading is enabled and ARC guest is started, start listening.
-  if (arcvm_vsock_cid_.has_value()) {
-    Listen();
-  }
+  return enabled;
 }
 
 }  // namespace patchpanel

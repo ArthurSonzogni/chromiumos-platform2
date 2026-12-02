@@ -5,11 +5,13 @@
 #ifndef PATCHPANEL_ADB_PROXY_H_
 #define PATCHPANEL_ADB_PROXY_H_
 
+#include <cstdint>
 #include <deque>
 #include <memory>
 #include <optional>
 
 #include <base/files/scoped_file.h>
+#include <base/memory/scoped_refptr.h>
 #include <base/memory/weak_ptr.h>
 #include <brillo/daemons/dbus_daemon.h>
 #include <chromeos/net-base/socket.h>
@@ -38,6 +40,17 @@ class AdbProxy : public brillo::DBusDaemon {
 
   ~AdbProxy() override;
 
+  static std::unique_ptr<AdbProxy> CreateForTesting(
+      base::ScopedFD control_fd,
+      scoped_refptr<dbus::Bus> bus,
+      uint16_t listen_port,
+      bool dev_mode_enabled);
+
+  void OnGuestMessageForTesting(const SubprocessMessage& msg) {
+    OnGuestMessage(msg);
+  }
+  bool IsListeningForTesting() const { return src_ != nullptr; }
+
  protected:
   int OnInit() override;
 
@@ -45,7 +58,10 @@ class AdbProxy : public brillo::DBusDaemon {
   void OnGuestMessage(const SubprocessMessage& msg);
 
  private:
-  void InitialSetup();
+  AdbProxy(base::ScopedFD control_fd,
+           uint16_t listen_port,
+           bool dev_mode_enabled);
+
   void Reset();
   void OnFileCanReadWithoutBlocking();
 
@@ -56,19 +72,17 @@ class AdbProxy : public brillo::DBusDaemon {
   // and either Chrome OS is in developer mode or ADB sideloading is turned on.
   void Listen();
 
-  // Checks ADB sideloading status and set it to |adb_sideloading_enabled_|.
-  // This function will call itself again if ADB sideloading status is not
-  // known yet. If ADB sideloading status is enabled and guest is started,
-  // start listening for connections.
-  void CheckAdbSideloadingStatus(int num_try);
+  // Queries SessionManagerInterface.QueryAdbSideload synchronously over D-Bus.
+  bool QueryAdbSideloadingStatus();
 
+  const uint16_t listen_port_;
   MessageDispatcher<SubprocessMessage> msg_dispatcher_;
   std::unique_ptr<net_base::Socket> src_;
   std::deque<std::unique_ptr<net_base::SocketForwarder>> fwd_;
 
   std::optional<uint32_t> arcvm_vsock_cid_;
 
-  bool dev_mode_enabled_ = false;
+  const bool dev_mode_enabled_;
   bool adb_sideloading_enabled_ = false;
 
   base::WeakPtrFactory<AdbProxy> weak_factory_{this};
