@@ -78,6 +78,12 @@ class RoutingPolicyService {
   // Add an entry to the routing rule table.
   virtual bool AddRule(int interface_index, const RoutingPolicyEntry& entry);
 
+  // Update the routing rules for |interface_index| to match |rules|. New rules
+  // are added before obsolete rules are deleted to avoid a transient window
+  // without routing rules, and unchanged rules are left untouched.
+  virtual bool SetRules(int interface_index,
+                        const std::vector<RoutingPolicyEntry>& rules);
+
   // Flush all routing rules for |interface_index|.
   virtual void FlushRules(int interface_index);
 

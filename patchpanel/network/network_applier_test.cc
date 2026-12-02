@@ -33,6 +33,7 @@ using testing::Return;
 using testing::ReturnRef;
 using testing::StrictMock;
 using testing::Test;
+using testing::UnorderedElementsAre;
 
 namespace patchpanel {
 
@@ -396,46 +397,15 @@ TEST_F(NetworkApplierRoutingPolicyTest, DefaultPhysical) {
       .mask = kFwmarkVpnMask.fwmark,
   };
 
-  EXPECT_CALL(*rule_table_, FlushRules(kInterfaceIndex));
-
-  // IPv4 rules:
+  // Global static rules (interface_index = -1):
   // 1000:  from all lookup main
   EXPECT_CALL(*rule_table_,
               AddRule(-1, IsValidRoutingRule(net_base::IPFamily::kIPv4, 1000u,
                                              RT_TABLE_MAIN)))
       .WillOnce(Return(true));
-  // 1010:  from all to 198.51.100.101/24 lookup 1003
   EXPECT_CALL(*rule_table_,
-              AddRule(kInterfaceIndex,
-                      IsValidDstRule(net_base::IPFamily::kIPv4, 1010u,
-                                     all_addresses[0], kExpectedTable)))
-      .WillOnce(Return(true));
-  // 1010:  from all fwmark 0x3eb0000/0xffff0000 lookup 1003
-  EXPECT_CALL(*rule_table_,
-              AddRule(kInterfaceIndex,
-                      IsValidFwMarkRule(net_base::IPFamily::kIPv4, 1010u,
-                                        routing_fwmark, kExpectedTable)))
-      .WillOnce(Return(true));
-  // 1010:  from all oif eth0 lookup 1003
-  EXPECT_CALL(
-      *rule_table_,
-      AddRule(kInterfaceIndex, IsValidOifRule(net_base::IPFamily::kIPv4, 1010u,
-                                              "eth0", kExpectedTable)))
-      .WillOnce(Return(true));
-  // 1010:  from 198.51.100.101 lookup 1003
-  EXPECT_CALL(
-      *rule_table_,
-      AddRule(kInterfaceIndex,
-              IsValidSrcRule(net_base::IPFamily::kIPv4, 1010u,
-                             net_base::IPCIDR::CreateFromAddressAndPrefix(
-                                 all_addresses[0].address(), 32),
-                             kExpectedTable)))
-      .WillOnce(Return(true));
-  // 1010:  from all iif eth0 lookup 1003
-  EXPECT_CALL(
-      *rule_table_,
-      AddRule(kInterfaceIndex, IsValidIifRule(net_base::IPFamily::kIPv4, 1010u,
-                                              "eth0", kExpectedTable)))
+              AddRule(-1, IsValidRoutingRule(net_base::IPFamily::kIPv6, 1000u,
+                                             RT_TABLE_MAIN)))
       .WillOnce(Return(true));
   // 32761: from 100.115.92.24/29 lookup 249
   // 32761: from 100.115.92.32/27 lookup 249
@@ -465,69 +435,60 @@ TEST_F(NetworkApplierRoutingPolicyTest, DefaultPhysical) {
                                  *net_base::IPCIDR::CreateFromCIDRString(
                                      "100.115.92.192/26"),
                                  249u)));
-  // 32762: from all fwmark 0x4000/0xc000 lookup 1003
-  EXPECT_CALL(*rule_table_,
-              AddRule(kInterfaceIndex,
-                      IsValidFwMarkRule(net_base::IPFamily::kIPv4, 32762u,
-                                        bypass_vpn_fwmark, kExpectedTable)))
-      .WillOnce(Return(true));
-  // 32765: from all lookup 1003
-  EXPECT_CALL(
-      *rule_table_,
-      AddRule(kInterfaceIndex, IsValidRoutingRule(net_base::IPFamily::kIPv4,
-                                                  32765u, kExpectedTable)))
-      .WillOnce(Return(true));
 
-  // IPv6 rules:
-  // 1000:  from all lookup main
-  EXPECT_CALL(*rule_table_,
-              AddRule(-1, IsValidRoutingRule(net_base::IPFamily::kIPv6, 1000u,
-                                             RT_TABLE_MAIN)))
-      .WillOnce(Return(true));
-  // 1010:  from all to 2001:db8:0:1000::abcd/64 lookup 1003
-  EXPECT_CALL(*rule_table_,
-              AddRule(kInterfaceIndex,
-                      IsValidDstRule(net_base::IPFamily::kIPv6, 1010u,
-                                     all_addresses[1], kExpectedTable)))
-      .WillOnce(Return(true));
-  // 1010:  from all fwmark 0x3eb0000/0xffff0000 lookup 1003
-  EXPECT_CALL(*rule_table_,
-              AddRule(kInterfaceIndex,
-                      IsValidFwMarkRule(net_base::IPFamily::kIPv6, 1010u,
-                                        routing_fwmark, kExpectedTable)))
-      .WillOnce(Return(true));
-  // 1010:  from all oif eth0 lookup 1003
+  // Per-interface rules (applied via SetRules without FlushRules):
   EXPECT_CALL(
       *rule_table_,
-      AddRule(kInterfaceIndex, IsValidOifRule(net_base::IPFamily::kIPv6, 1010u,
-                                              "eth0", kExpectedTable)))
-      .WillOnce(Return(true));
-  // 1010:  from 2001:db8:0:1000::abcd lookup 1003
-  EXPECT_CALL(
-      *rule_table_,
-      AddRule(kInterfaceIndex,
-              IsValidSrcRule(net_base::IPFamily::kIPv6, 1010u,
-                             net_base::IPCIDR::CreateFromAddressAndPrefix(
-                                 all_addresses[1].address(), 128),
-                             kExpectedTable)))
-      .WillOnce(Return(true));
-  // 1010:  from all iif eth0 lookup 1003
-  EXPECT_CALL(
-      *rule_table_,
-      AddRule(kInterfaceIndex, IsValidIifRule(net_base::IPFamily::kIPv6, 1010u,
-                                              "eth0", kExpectedTable)))
-      .WillOnce(Return(true));
-  // 32762: from all fwmark 0x4000/0xc000 lookup 1003
-  EXPECT_CALL(*rule_table_,
-              AddRule(kInterfaceIndex,
-                      IsValidFwMarkRule(net_base::IPFamily::kIPv6, 32762u,
-                                        bypass_vpn_fwmark, kExpectedTable)))
-      .WillOnce(Return(true));
-  // 32765: from all lookup 1003
-  EXPECT_CALL(
-      *rule_table_,
-      AddRule(kInterfaceIndex, IsValidRoutingRule(net_base::IPFamily::kIPv6,
-                                                  32765u, kExpectedTable)))
+      SetRules(kInterfaceIndex,
+               UnorderedElementsAre(
+                   // IPv4 rules:
+                   // 1010:  from all to 198.51.100.101/24 lookup 1003
+                   IsValidDstRule(net_base::IPFamily::kIPv4, 1010u,
+                                  all_addresses[0], kExpectedTable),
+                   // 1010:  from all fwmark 0x3eb0000/0xffff0000 lookup 1003
+                   IsValidFwMarkRule(net_base::IPFamily::kIPv4, 1010u,
+                                     routing_fwmark, kExpectedTable),
+                   // 1010:  from all oif eth0 lookup 1003
+                   IsValidOifRule(net_base::IPFamily::kIPv4, 1010u, "eth0",
+                                  kExpectedTable),
+                   // 1010:  from 198.51.100.101 lookup 1003
+                   IsValidSrcRule(net_base::IPFamily::kIPv4, 1010u,
+                                  net_base::IPCIDR::CreateFromAddressAndPrefix(
+                                      all_addresses[0].address(), 32),
+                                  kExpectedTable),
+                   // 1010:  from all iif eth0 lookup 1003
+                   IsValidIifRule(net_base::IPFamily::kIPv4, 1010u, "eth0",
+                                  kExpectedTable),
+                   // 32762: from all fwmark 0x4000/0xc000 lookup 1003
+                   IsValidFwMarkRule(net_base::IPFamily::kIPv4, 32762u,
+                                     bypass_vpn_fwmark, kExpectedTable),
+                   // 32765: from all lookup 1003
+                   IsValidRoutingRule(net_base::IPFamily::kIPv4, 32765u,
+                                      kExpectedTable),
+                   // IPv6 rules:
+                   // 1010:  from all to 2001:db8:0:1000::abcd/64 lookup 1003
+                   IsValidDstRule(net_base::IPFamily::kIPv6, 1010u,
+                                  all_addresses[1], kExpectedTable),
+                   // 1010:  from all fwmark 0x3eb0000/0xffff0000 lookup 1003
+                   IsValidFwMarkRule(net_base::IPFamily::kIPv6, 1010u,
+                                     routing_fwmark, kExpectedTable),
+                   // 1010:  from all oif eth0 lookup 1003
+                   IsValidOifRule(net_base::IPFamily::kIPv6, 1010u, "eth0",
+                                  kExpectedTable),
+                   // 1010:  from 2001:db8:0:1000::abcd lookup 1003
+                   IsValidSrcRule(net_base::IPFamily::kIPv6, 1010u,
+                                  net_base::IPCIDR::CreateFromAddressAndPrefix(
+                                      all_addresses[1].address(), 128),
+                                  kExpectedTable),
+                   // 1010:  from all iif eth0 lookup 1003
+                   IsValidIifRule(net_base::IPFamily::kIPv6, 1010u, "eth0",
+                                  kExpectedTable),
+                   // 32762: from all fwmark 0x4000/0xc000 lookup 1003
+                   IsValidFwMarkRule(net_base::IPFamily::kIPv6, 32762u,
+                                     bypass_vpn_fwmark, kExpectedTable),
+                   // 32765: from all lookup 1003
+                   IsValidRoutingRule(net_base::IPFamily::kIPv6, 32765u,
+                                      kExpectedTable))))
       .WillOnce(Return(true));
 
   EXPECT_CALL(*proc_fs_, FlushRoutingCache()).WillOnce(Return(true));
@@ -564,21 +525,6 @@ TEST_F(NetworkApplierRoutingPolicyTest, DefaultVPN) {
   EXPECT_CALL(*rule_table_, GetUserTrafficUids())
       .WillOnce(ReturnRef(user_uids));
 
-  EXPECT_CALL(*rule_table_, FlushRules(kInterfaceIndex));
-
-  // IPv4 rules:
-  // 10:    from all fwmark 0x3f30000/0xffff0000 lookup 1011
-  EXPECT_CALL(*rule_table_,
-              AddRule(kInterfaceIndex,
-                      IsValidFwMarkRule(net_base::IPFamily::kIPv4, 10u,
-                                        routing_fwmark, kExpectedTable)))
-      .WillOnce(Return(true));
-  // 10:    from all oif tun0 lookup 1011
-  EXPECT_CALL(
-      *rule_table_,
-      AddRule(kInterfaceIndex, IsValidOifRule(net_base::IPFamily::kIPv4, 10u,
-                                              "tun0", kExpectedTable)))
-      .WillOnce(Return(true));
   // 32761: from 100.115.92.24/29 lookup 249
   // 32761: from 100.115.92.32/27 lookup 249
   // 32761: from 100.115.92.64/26 lookup 249
@@ -607,43 +553,37 @@ TEST_F(NetworkApplierRoutingPolicyTest, DefaultVPN) {
                                  *net_base::IPCIDR::CreateFromCIDRString(
                                      "100.115.92.192/26"),
                                  249u)));
-  // 32763:  from all uidrange ()-() lookup 1003
-  EXPECT_CALL(
-      *rule_table_,
-      AddRule(kInterfaceIndex, IsValidUidRule(net_base::IPFamily::kIPv4, 32763u,
-                                              100u, kExpectedTable)))
-      .WillOnce(Return(true));
-  // 32763:  from all fwmark 0x8000/0xc000 lookup 1003
-  EXPECT_CALL(*rule_table_,
-              AddRule(kInterfaceIndex,
-                      IsValidFwMarkRule(net_base::IPFamily::kIPv4, 32763u,
-                                        route_on_vpn_fwmark, kExpectedTable)))
-      .WillOnce(Return(true));
 
-  // IPv6 rules:
-  // 10:    from all fwmark 0x3f30000/0xffff0000 lookup 1011
-  EXPECT_CALL(*rule_table_,
-              AddRule(kInterfaceIndex,
-                      IsValidFwMarkRule(net_base::IPFamily::kIPv6, 10u,
-                                        routing_fwmark, kExpectedTable)))
-      .WillOnce(Return(true));
-  // 10:    from all oif tun0 lookup 1011
   EXPECT_CALL(
       *rule_table_,
-      AddRule(kInterfaceIndex, IsValidOifRule(net_base::IPFamily::kIPv6, 10u,
-                                              "tun0", kExpectedTable)))
-      .WillOnce(Return(true));
-  // 32763:  from all uidrange ()-() lookup 1003
-  EXPECT_CALL(
-      *rule_table_,
-      AddRule(kInterfaceIndex, IsValidUidRule(net_base::IPFamily::kIPv6, 32763u,
-                                              100u, kExpectedTable)))
-      .WillOnce(Return(true));
-  // 32763:  from all fwmark 0x8000/0xc000 lookup 1003
-  EXPECT_CALL(*rule_table_,
-              AddRule(kInterfaceIndex,
-                      IsValidFwMarkRule(net_base::IPFamily::kIPv6, 32763u,
-                                        route_on_vpn_fwmark, kExpectedTable)))
+      SetRules(kInterfaceIndex,
+               UnorderedElementsAre(
+                   // IPv4 rules:
+                   // 10:    from all fwmark 0x3f30000/0xffff0000 lookup 1011
+                   IsValidFwMarkRule(net_base::IPFamily::kIPv4, 10u,
+                                     routing_fwmark, kExpectedTable),
+                   // 10:    from all oif tun0 lookup 1011
+                   IsValidOifRule(net_base::IPFamily::kIPv4, 10u, "tun0",
+                                  kExpectedTable),
+                   // 32763: from all uidrange ()-() lookup 1011
+                   IsValidUidRule(net_base::IPFamily::kIPv4, 32763u, 100u,
+                                  kExpectedTable),
+                   // 32763: from all fwmark 0x8000/0xc000 lookup 1011
+                   IsValidFwMarkRule(net_base::IPFamily::kIPv4, 32763u,
+                                     route_on_vpn_fwmark, kExpectedTable),
+                   // IPv6 rules:
+                   // 10:    from all fwmark 0x3f30000/0xffff0000 lookup 1011
+                   IsValidFwMarkRule(net_base::IPFamily::kIPv6, 10u,
+                                     routing_fwmark, kExpectedTable),
+                   // 10:    from all oif tun0 lookup 1011
+                   IsValidOifRule(net_base::IPFamily::kIPv6, 10u, "tun0",
+                                  kExpectedTable),
+                   // 32763: from all uidrange ()-() lookup 1011
+                   IsValidUidRule(net_base::IPFamily::kIPv6, 32763u, 100u,
+                                  kExpectedTable),
+                   // 32763: from all fwmark 0x8000/0xc000 lookup 1011
+                   IsValidFwMarkRule(net_base::IPFamily::kIPv6, 32763u,
+                                     route_on_vpn_fwmark, kExpectedTable))))
       .WillOnce(Return(true));
 
   EXPECT_CALL(*proc_fs_, FlushRoutingCache()).WillOnce(Return(true));
@@ -674,90 +614,53 @@ TEST_F(NetworkApplierRoutingPolicyTest,
   routing_fwmark.mask = 0xffff0000;
   const uint32_t kExpectedTable = 1004u;
 
-  EXPECT_CALL(*rule_table_, FlushRules(kInterfaceIndex));
-
-  // IPv4 rules:
-  // 1020:  from all to 198.51.100.101/24 lookup 1004
-  EXPECT_CALL(*rule_table_,
-              AddRule(kInterfaceIndex,
-                      IsValidDstRule(net_base::IPFamily::kIPv4, 1020u,
-                                     all_addresses[0], kExpectedTable)))
-      .WillOnce(Return(true));
-  // 1020:  from all fwmark 0x3ec0000/0xffff0000 lookup 1004
-  EXPECT_CALL(*rule_table_,
-              AddRule(kInterfaceIndex,
-                      IsValidFwMarkRule(net_base::IPFamily::kIPv4, 1020u,
-                                        routing_fwmark, kExpectedTable)))
-      .WillOnce(Return(true));
-  // 1020:  from all oif wlan0 lookup 1004
   EXPECT_CALL(
       *rule_table_,
-      AddRule(kInterfaceIndex, IsValidOifRule(net_base::IPFamily::kIPv4, 1020u,
-                                              kInterfaceName, kExpectedTable)))
-      .WillOnce(Return(true));
-  // 1020:  from 198.51.100.101 lookup 1004
-  EXPECT_CALL(
-      *rule_table_,
-      AddRule(kInterfaceIndex,
+      SetRules(
+          kInterfaceIndex,
+          UnorderedElementsAre(
+              // IPv4 rules:
+              // 1020:  from all to 198.51.100.101/24 lookup 1004
+              IsValidDstRule(net_base::IPFamily::kIPv4, 1020u, all_addresses[0],
+                             kExpectedTable),
+              // 1020:  from all fwmark 0x3ec0000/0xffff0000 lookup 1004
+              IsValidFwMarkRule(net_base::IPFamily::kIPv4, 1020u,
+                                routing_fwmark, kExpectedTable),
+              // 1020:  from all oif wlan0 lookup 1004
+              IsValidOifRule(net_base::IPFamily::kIPv4, 1020u, kInterfaceName,
+                             kExpectedTable),
+              // 1020:  from 198.51.100.101 lookup 1004
               IsValidSrcRule(net_base::IPFamily::kIPv4, 1020u,
                              net_base::IPCIDR::CreateFromAddressAndPrefix(
                                  all_addresses[0].address(), 32),
-                             kExpectedTable)))
-      .WillOnce(Return(true));
-  // 1020:  from all iif wlan0 lookup 1004
-  EXPECT_CALL(
-      *rule_table_,
-      AddRule(kInterfaceIndex, IsValidIifRule(net_base::IPFamily::kIPv4, 1020u,
-                                              kInterfaceName, kExpectedTable)))
-      .WillOnce(Return(true));
-  // 32764:  from all to 203.0.113.0/26 lookup 1004
-  // 32764:  from all to 203.0.113.128/26 lookup 1004
-  EXPECT_CALL(
-      *rule_table_,
-      AddRule(kInterfaceIndex, IsValidDstRule(net_base::IPFamily::kIPv4, 32764u,
-                                              net_base::IPCIDR(rfc3442_dsts[0]),
-                                              kExpectedTable)))
-      .WillOnce(Return(true));
-  EXPECT_CALL(
-      *rule_table_,
-      AddRule(kInterfaceIndex, IsValidDstRule(net_base::IPFamily::kIPv4, 32764u,
-                                              net_base::IPCIDR(rfc3442_dsts[1]),
-                                              kExpectedTable)))
-      .WillOnce(Return(true));
-
-  // IPv6 rules:
-  // 1020:  from all to 2001:db8:0:1000::abcd/64 lookup 1004
-  EXPECT_CALL(*rule_table_,
-              AddRule(kInterfaceIndex,
-                      IsValidDstRule(net_base::IPFamily::kIPv6, 1020u,
-                                     all_addresses[1], kExpectedTable)))
-      .WillOnce(Return(true));
-  // 1020:  from all fwmark 0x3ec0000/0xffff0000 lookup 1004
-  EXPECT_CALL(*rule_table_,
-              AddRule(kInterfaceIndex,
-                      IsValidFwMarkRule(net_base::IPFamily::kIPv6, 1020u,
-                                        routing_fwmark, kExpectedTable)))
-      .WillOnce(Return(true));
-  // 1020:  from all oif wlan0 lookup 1004
-  EXPECT_CALL(
-      *rule_table_,
-      AddRule(kInterfaceIndex, IsValidOifRule(net_base::IPFamily::kIPv6, 1020u,
-                                              kInterfaceName, kExpectedTable)))
-      .WillOnce(Return(true));
-  // 1020:  from 2001:db8:0:1000::abcd lookup 1004
-  EXPECT_CALL(
-      *rule_table_,
-      AddRule(kInterfaceIndex,
+                             kExpectedTable),
+              // 1020:  from all iif wlan0 lookup 1004
+              IsValidIifRule(net_base::IPFamily::kIPv4, 1020u, kInterfaceName,
+                             kExpectedTable),
+              // 32764: from all to 203.0.113.0/26 lookup 1004
+              IsValidDstRule(net_base::IPFamily::kIPv4, 32764u,
+                             net_base::IPCIDR(rfc3442_dsts[0]), kExpectedTable),
+              // 32764: from all to 203.0.113.128/26 lookup 1004
+              IsValidDstRule(net_base::IPFamily::kIPv4, 32764u,
+                             net_base::IPCIDR(rfc3442_dsts[1]), kExpectedTable),
+              // IPv6 rules:
+              // 1020:  from all to 2001:db8:0:1000::abcd/64 lookup 1004
+              IsValidDstRule(net_base::IPFamily::kIPv6, 1020u, all_addresses[1],
+                             kExpectedTable),
+              // 1020:  from all fwmark 0x3ec0000/0xffff0000 lookup 1004
+              IsValidFwMarkRule(net_base::IPFamily::kIPv6, 1020u,
+                                routing_fwmark, kExpectedTable),
+              // 1020:  from all oif wlan0 lookup 1004
+              IsValidOifRule(net_base::IPFamily::kIPv6, 1020u, kInterfaceName,
+                             kExpectedTable),
+              // 1020:  from 2001:db8:0:1000::abcd lookup 1004
               IsValidSrcRule(net_base::IPFamily::kIPv6, 1020u,
                              net_base::IPCIDR::CreateFromAddressAndPrefix(
                                  all_addresses[1].address(), 128),
-                             kExpectedTable)))
-      .WillOnce(Return(true));
-  // 1020:  from all iif wlan0 lookup 1004
-  EXPECT_CALL(
-      *rule_table_,
-      AddRule(kInterfaceIndex, IsValidIifRule(net_base::IPFamily::kIPv6, 1020u,
-                                              kInterfaceName, kExpectedTable)))
+                             kExpectedTable),
+              // 1020:  from all iif wlan0 lookup 1004
+              IsValidIifRule(net_base::IPFamily::kIPv6, 1020u, kInterfaceName,
+                             kExpectedTable))))
       .WillOnce(Return(true));
 
   EXPECT_CALL(*proc_fs_, FlushRoutingCache()).WillOnce(Return(true));
@@ -786,83 +689,51 @@ TEST_F(NetworkApplierRoutingPolicyTest,
 
   EXPECT_CALL(*rule_table_, GetChromeUid())
       .WillOnce(Return(fib_rule_uid_range{100u, 100u}));
-  EXPECT_CALL(*rule_table_, FlushRules(kInterfaceIndex));
-
-  // IPv4 rules:
-  // 1030:  from all to 198.51.100.101/24 lookup 1005
-  EXPECT_CALL(*rule_table_,
-              AddRule(kInterfaceIndex,
-                      IsValidDstRule(net_base::IPFamily::kIPv4, 1030u,
-                                     all_addresses[0], kExpectedTable)))
-      .WillOnce(Return(true));
-  // 1030:  from all fwmark 0x3ed0000/0xffff0000 lookup 1005
-  EXPECT_CALL(*rule_table_,
-              AddRule(kInterfaceIndex,
-                      IsValidFwMarkRule(net_base::IPFamily::kIPv4, 1030u,
-                                        routing_fwmark, kExpectedTable)))
-      .WillOnce(Return(true));
-  // 1030:  from all oif wwan0 lookup 1005
   EXPECT_CALL(
       *rule_table_,
-      AddRule(kInterfaceIndex, IsValidOifRule(net_base::IPFamily::kIPv4, 1030u,
-                                              kInterfaceName, kExpectedTable)))
-      .WillOnce(Return(true));
-  // 1030:  from 198.51.100.101 lookup 1005
-  EXPECT_CALL(
-      *rule_table_,
-      AddRule(kInterfaceIndex,
-              IsValidSrcRule(net_base::IPFamily::kIPv4, 1030u,
-                             net_base::IPCIDR::CreateFromAddressAndPrefix(
-                                 all_addresses[0].address(), 32),
-                             kExpectedTable)))
-      .WillOnce(Return(true));
-  // 1030:  from all iif wwan0 lookup 1005
-  EXPECT_CALL(
-      *rule_table_,
-      AddRule(kInterfaceIndex, IsValidIifRule(net_base::IPFamily::kIPv4, 1030u,
-                                              kInterfaceName, kExpectedTable)))
-      .WillOnce(Return(true));
-
-  // IPv6 rules:
-  // 1029:  from 2001:db8:0:1000::abcd/64 uidrange (chrome) lookup 250
-  EXPECT_CALL(*rule_table_,
-              AddRule(kInterfaceIndex,
-                      IsValidSrcRuleWithUid(net_base::IPFamily::kIPv6, 1029u,
-                                            all_addresses[1], 100u,
-                                            RoutingTable::kUnreachableTableId)))
-      .WillOnce(Return(true));
-  // 1030:  from all to 2001:db8:0:1000::abcd/64 lookup 1005
-  EXPECT_CALL(*rule_table_,
-              AddRule(kInterfaceIndex,
-                      IsValidDstRule(net_base::IPFamily::kIPv6, 1030u,
-                                     all_addresses[1], kExpectedTable)))
-      .WillOnce(Return(true));
-  // 1030:  from all fwmark 0x3ed0000/0xffff0000 lookup 1005
-  EXPECT_CALL(*rule_table_,
-              AddRule(kInterfaceIndex,
-                      IsValidFwMarkRule(net_base::IPFamily::kIPv6, 1030u,
-                                        routing_fwmark, kExpectedTable)))
-      .WillOnce(Return(true));
-  // 1030:  from all oif wlan0 lookup 1005
-  EXPECT_CALL(
-      *rule_table_,
-      AddRule(kInterfaceIndex, IsValidOifRule(net_base::IPFamily::kIPv6, 1030u,
-                                              kInterfaceName, kExpectedTable)))
-      .WillOnce(Return(true));
-  // 1030:  from 2001:db8:0:1000::abcd lookup 1005
-  EXPECT_CALL(
-      *rule_table_,
-      AddRule(kInterfaceIndex,
-              IsValidSrcRule(net_base::IPFamily::kIPv6, 1030u,
-                             net_base::IPCIDR::CreateFromAddressAndPrefix(
-                                 all_addresses[1].address(), 128),
-                             kExpectedTable)))
-      .WillOnce(Return(true));
-  // 1030:  from all iif wwan0 lookup 1005
-  EXPECT_CALL(
-      *rule_table_,
-      AddRule(kInterfaceIndex, IsValidIifRule(net_base::IPFamily::kIPv6, 1030u,
-                                              kInterfaceName, kExpectedTable)))
+      SetRules(kInterfaceIndex,
+               UnorderedElementsAre(
+                   // IPv4 rules:
+                   // 1030:  from all to 198.51.100.101/24 lookup 1005
+                   IsValidDstRule(net_base::IPFamily::kIPv4, 1030u,
+                                  all_addresses[0], kExpectedTable),
+                   // 1030:  from all fwmark 0x3ed0000/0xffff0000 lookup 1005
+                   IsValidFwMarkRule(net_base::IPFamily::kIPv4, 1030u,
+                                     routing_fwmark, kExpectedTable),
+                   // 1030:  from all oif wwan0 lookup 1005
+                   IsValidOifRule(net_base::IPFamily::kIPv4, 1030u,
+                                  kInterfaceName, kExpectedTable),
+                   // 1030:  from 198.51.100.101 lookup 1005
+                   IsValidSrcRule(net_base::IPFamily::kIPv4, 1030u,
+                                  net_base::IPCIDR::CreateFromAddressAndPrefix(
+                                      all_addresses[0].address(), 32),
+                                  kExpectedTable),
+                   // 1030:  from all iif wwan0 lookup 1005
+                   IsValidIifRule(net_base::IPFamily::kIPv4, 1030u,
+                                  kInterfaceName, kExpectedTable),
+                   // IPv6 rules:
+                   // 1029:  from 2001:db8:0:1000::abcd/64 uidrange (chrome)
+                   // lookup 250
+                   IsValidSrcRuleWithUid(net_base::IPFamily::kIPv6, 1029u,
+                                         all_addresses[1], 100u,
+                                         RoutingTable::kUnreachableTableId),
+                   // 1030:  from all to 2001:db8:0:1000::abcd/64 lookup 1005
+                   IsValidDstRule(net_base::IPFamily::kIPv6, 1030u,
+                                  all_addresses[1], kExpectedTable),
+                   // 1030:  from all fwmark 0x3ed0000/0xffff0000 lookup 1005
+                   IsValidFwMarkRule(net_base::IPFamily::kIPv6, 1030u,
+                                     routing_fwmark, kExpectedTable),
+                   // 1030:  from all oif wwan0 lookup 1005
+                   IsValidOifRule(net_base::IPFamily::kIPv6, 1030u,
+                                  kInterfaceName, kExpectedTable),
+                   // 1030:  from 2001:db8:0:1000::abcd lookup 1005
+                   IsValidSrcRule(net_base::IPFamily::kIPv6, 1030u,
+                                  net_base::IPCIDR::CreateFromAddressAndPrefix(
+                                      all_addresses[1].address(), 128),
+                                  kExpectedTable),
+                   // 1030:  from all iif wwan0 lookup 1005
+                   IsValidIifRule(net_base::IPFamily::kIPv6, 1030u,
+                                  kInterfaceName, kExpectedTable))))
       .WillOnce(Return(true));
 
   EXPECT_CALL(*proc_fs_, FlushRoutingCache()).WillOnce(Return(true));

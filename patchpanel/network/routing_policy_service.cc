@@ -183,6 +183,49 @@ bool RoutingPolicyService::AddRule(int interface_index,
   return true;
 }
 
+bool RoutingPolicyService::SetRules(
+    int interface_index, const std::vector<RoutingPolicyEntry>& rules) {
+  auto& current = policy_tables_[interface_index];
+
+  PolicyTableEntryVector to_add;
+  for (const auto& entry : rules) {
+    if (!std::ranges::contains(current, entry) &&
+        !std::ranges::contains(to_add, entry)) {
+      to_add.push_back(entry);
+    }
+  }
+
+  PolicyTableEntryVector to_remove;
+  for (const auto& entry : current) {
+    if (!std::ranges::contains(rules, entry)) {
+      to_remove.push_back(entry);
+    }
+  }
+
+  bool success = true;
+  // Add new rules first so there is no window without routing rules.
+  for (const auto& entry : to_add) {
+    if (ApplyRule(interface_index, entry, net_base::RTNLMessage::kModeAdd,
+                  NLM_F_CREATE | NLM_F_EXCL)) {
+      current.push_back(entry);
+    } else {
+      success = false;
+    }
+  }
+
+  // Delete obsolete rules after all new rules are in place.
+  for (const auto& entry : to_remove) {
+    if (ApplyRule(interface_index, entry, net_base::RTNLMessage::kModeDelete,
+                  0)) {
+      std::erase(current, entry);
+    } else {
+      success = false;
+    }
+  }
+
+  return success;
+}
+
 void RoutingPolicyService::FlushRules(int interface_index) {
   VLOG(2) << __func__;
 

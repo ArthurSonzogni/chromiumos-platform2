@@ -153,7 +153,7 @@ void NetworkApplier::ApplyRoutingPolicy(
       kDefaultPriority + priority.ranking_order * kPriorityStep;
   uint32_t table_id = RoutingTable::GetInterfaceTableId(interface_index);
   bool is_primary_physical = priority.is_primary_physical;
-  rule_table_->FlushRules(interface_index);
+  std::vector<RoutingPolicyEntry> rules;
 
   // Add rules just before the default rule to route to the VPN interface for
   // certain traffic. These rules are necessary for consistency between source
@@ -169,7 +169,7 @@ void NetworkApplier::ApplyRoutingPolicy(
         entry.priority = kVpnUidRulePriority;
         entry.table = table_id;
         entry.uid_range = uid.second;
-        rule_table_->AddRule(interface_index, entry);
+        rules.push_back(std::move(entry));
       }
     }
 
@@ -182,7 +182,7 @@ void NetworkApplier::ApplyRoutingPolicy(
           .value = kFwmarkRouteOnVpn.fwmark,
           .mask = kFwmarkVpnMask.fwmark,
       };
-      rule_table_->AddRule(interface_index, entry);
+      rules.push_back(std::move(entry));
     }
   }
 
@@ -208,7 +208,7 @@ void NetworkApplier::ApplyRoutingPolicy(
       auto catch_all_rule = RoutingPolicyEntry(family);
       catch_all_rule.priority = kCatchallPriority;
       catch_all_rule.table = table_id;
-      rule_table_->AddRule(interface_index, catch_all_rule);
+      rules.push_back(std::move(catch_all_rule));
     }
     // Add a rule right before the VPN uid rules to match packets with
     // BYPASS_VPN mark and point them to the default table. Similar to the VPN
@@ -224,7 +224,7 @@ void NetworkApplier::ApplyRoutingPolicy(
           .value = kFwmarkBypassVpn.fwmark,
           .mask = kFwmarkVpnMask.fwmark,
       };
-      rule_table_->AddRule(interface_index, rule);
+      rules.push_back(std::move(rule));
     }
   }
 
@@ -255,7 +255,7 @@ void NetworkApplier::ApplyRoutingPolicy(
     dst_addr_rule.dst = net_base::IPCIDR(dst_address);
     dst_addr_rule.priority = kDstRulePriority;
     dst_addr_rule.table = table_id;
-    rule_table_->AddRule(interface_index, dst_addr_rule);
+    rules.push_back(std::move(dst_addr_rule));
   }
 
   // b/180521518: Add an explicit rule to block user IPv6 traffic for a Cellular
@@ -277,7 +277,7 @@ void NetworkApplier::ApplyRoutingPolicy(
       blackhole_chronos_ipv6_rule.src = address;
       blackhole_chronos_ipv6_rule.table = RoutingTable::kUnreachableTableId;
       blackhole_chronos_ipv6_rule.uid_range = chrome_uid;
-      rule_table_->AddRule(interface_index, blackhole_chronos_ipv6_rule);
+      rules.push_back(std::move(blackhole_chronos_ipv6_rule));
     }
   }
 
@@ -288,7 +288,7 @@ void NetworkApplier::ApplyRoutingPolicy(
     fwmark_routing_entry.priority = rule_priority;
     fwmark_routing_entry.table = table_id;
     fwmark_routing_entry.fw_mark = GetFwmarkRoutingTag(interface_index);
-    rule_table_->AddRule(interface_index, fwmark_routing_entry);
+    rules.push_back(std::move(fwmark_routing_entry));
   }
 
   // Add output interface rule for all interfaces, such that SO_BINDTODEVICE can
@@ -298,7 +298,7 @@ void NetworkApplier::ApplyRoutingPolicy(
     oif_rule.priority = rule_priority;
     oif_rule.table = table_id;
     oif_rule.oif_name = interface_name;
-    rule_table_->AddRule(interface_index, oif_rule);
+    rules.push_back(std::move(oif_rule));
   }
 
   if (technology != Technology::kVPN) {
@@ -312,13 +312,13 @@ void NetworkApplier::ApplyRoutingPolicy(
           net_base::IPCIDR::GetMaxPrefixLength(address.GetFamily()));
       if_addr_rule.table = table_id;
       if_addr_rule.priority = rule_priority;
-      rule_table_->AddRule(interface_index, if_addr_rule);
+      rules.push_back(std::move(if_addr_rule));
 
       if_addr_rule = RoutingPolicyEntry(address.GetFamily());
       if_addr_rule.dst = address;
       if_addr_rule.table = table_id;
       if_addr_rule.priority = rule_priority;
-      rule_table_->AddRule(interface_index, if_addr_rule);
+      rules.push_back(std::move(if_addr_rule));
     }
 
     for (const auto family : net_base::kIPFamilies) {
@@ -326,9 +326,10 @@ void NetworkApplier::ApplyRoutingPolicy(
       iif_rule.priority = rule_priority;
       iif_rule.table = table_id;
       iif_rule.iif_name = interface_name;
-      rule_table_->AddRule(interface_index, iif_rule);
+      rules.push_back(std::move(iif_rule));
     }
   }
+  rule_table_->SetRules(interface_index, rules);
   proc_fs_->FlushRoutingCache();
 }
 
