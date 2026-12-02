@@ -2,21 +2,21 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
+#include "vm_tools/maitred/service_impl.h"
+
 #include <arpa/inet.h>
 #include <netinet/in.h>
-
-#include <google/protobuf/text_format.h>
-#include <gtest/gtest.h>
 
 #include <fstream>
 #include <string>
 
-#include "base/files/file_path.h"
-#include "base/files/file_util.h"
 #include <base/files/scoped_temp_dir.h>
 #include <brillo/file_utils.h>
+#include <google/protobuf/text_format.h>
+#include <gtest/gtest.h>
 
-#include "vm_tools/maitred/service_impl.h"
+#include "base/files/file_path.h"
+#include "base/files/file_util.h"
 
 namespace vm_tools {
 namespace maitred {
@@ -252,6 +252,85 @@ TEST_F(ServiceTest, SetTimezone_EmptyString) {
   EXPECT_EQ(result.error_message(), "timezone cannot be empty");
 
   base::FilePath result_path;
+}
+
+TEST_F(ServiceTest, ConfigureContainerGuest_BaguetteCrashReporterCheck) {
+  base::ScopedTempDir temp_dir;
+  ASSERT_TRUE(temp_dir.CreateUniqueTempDir());
+  base::FilePath core_pattern_path = temp_dir.GetPath().Append("core_pattern");
+  base::FilePath token_path = temp_dir.GetPath().Append("container_token");
+  service_impl_.set_core_pattern_path_for_test(core_pattern_path);
+  service_impl_.set_container_token_path_for_test(token_path);
+
+  grpc::ServerContext ctx;
+  vm_tools::ConfigureContainerGuestRequest request;
+  vm_tools::EmptyMessage response;
+  std::string written_token;
+
+  // Missing core_pattern requires initialization, and ConfigureContainerGuest
+  // remains non-fatal and still writes the token when init_ is null.
+  EXPECT_TRUE(service_impl_.NeedsBaguetteCrashReporterInit());
+  request.set_container_token("token-missing-pattern");
+  request.set_enable_baguette_crash_reporter(true);
+  EXPECT_TRUE(
+      service_impl_.ConfigureContainerGuest(&ctx, &request, &response).ok());
+  ASSERT_TRUE(base::ReadFileToString(token_path, &written_token));
+  EXPECT_EQ(written_token, "token-missing-pattern");
+
+  // Default core_pattern requires initialization; when disabled, token write
+  // succeeds without touching crash_reporter or modifying core_pattern.
+  ASSERT_TRUE(base::WriteFile(core_pattern_path, "core\n"));
+  EXPECT_TRUE(service_impl_.NeedsBaguetteCrashReporterInit());
+  request.set_container_token("token-disabled");
+  request.set_enable_baguette_crash_reporter(false);
+  EXPECT_TRUE(
+      service_impl_.ConfigureContainerGuest(&ctx, &request, &response).ok());
+  ASSERT_TRUE(base::ReadFileToString(token_path, &written_token));
+  EXPECT_EQ(written_token, "token-disabled");
+  std::string core_pattern;
+  ASSERT_TRUE(base::ReadFileToString(core_pattern_path, &core_pattern));
+  EXPECT_EQ(core_pattern, "core\n");
+
+  // core_pattern without --baguette still requires initialization.
+  ASSERT_TRUE(base::WriteFile(
+      core_pattern_path,
+      "|/opt/google/cros-containers/bin/crash_reporter --user=%P:%s:%u:%g:%f"));
+  EXPECT_TRUE(service_impl_.NeedsBaguetteCrashReporterInit());
+
+  // Partial flag token matching "--baguette" is rejected.
+  ASSERT_TRUE(base::WriteFile(
+      core_pattern_path,
+      "|/opt/google/cros-containers/bin/crash_reporter --baguette-extra "
+      "--user=%P:%s:%u:%g:%f\n"));
+  EXPECT_TRUE(service_impl_.NeedsBaguetteCrashReporterInit());
+
+  // Wrong crash_reporter binary with --baguette is rejected.
+  ASSERT_TRUE(base::WriteFile(
+      core_pattern_path,
+      "|/sbin/crash_reporter --baguette --user=%P:%s:%u:%g:%f\n"));
+  EXPECT_TRUE(service_impl_.NeedsBaguetteCrashReporterInit());
+
+  // Flag order is independent as long as the binary and --baguette are present.
+  ASSERT_TRUE(base::WriteFile(
+      core_pattern_path,
+      "|/opt/google/cros-containers/bin/crash_reporter --early --baguette "
+      "--user=%P:%s:%u:%g:%f\n"));
+  EXPECT_FALSE(service_impl_.NeedsBaguetteCrashReporterInit());
+
+  // Already initialized with --baguette skips spawning and writes the token.
+  ASSERT_TRUE(base::WriteFile(
+      core_pattern_path,
+      "|/opt/google/cros-containers/bin/crash_reporter --baguette "
+      "--user=%P:%s:%u:%g:%f"));
+  EXPECT_FALSE(service_impl_.NeedsBaguetteCrashReporterInit());
+
+  request.set_container_token("test-token");
+  request.set_enable_baguette_crash_reporter(true);
+  EXPECT_TRUE(
+      service_impl_.ConfigureContainerGuest(&ctx, &request, &response).ok());
+
+  ASSERT_TRUE(base::ReadFileToString(token_path, &written_token));
+  EXPECT_EQ(written_token, "test-token");
 }
 
 }  // namespace maitred

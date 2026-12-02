@@ -16,6 +16,7 @@
 #include <dbus/bus.h>
 #include <dbus/object_proxy.h>
 #include <grpcpp/grpcpp.h>
+#include <gtest/gtest_prod.h>
 #include <vm_protos/proto_bindings/vm_guest.grpc.pb.h>
 
 #include "vm_tools/maitred/init.h"
@@ -45,6 +46,14 @@ class ServiceImpl final : public vm_tools::Maitred::Service {
 
   void set_zoneinfo_file_path_for_test(const base::FilePath& dir) {
     zoneinfo_file_path_ = dir;
+  }
+
+  void set_core_pattern_path_for_test(const base::FilePath& path) {
+    core_pattern_path_ = path;
+  }
+
+  void set_container_token_path_for_test(const base::FilePath& path) {
+    container_token_path_ = path;
   }
 
   // Maitred::Service overrides.
@@ -137,6 +146,10 @@ class ServiceImpl final : public vm_tools::Maitred::Service {
                          vm_tools::SetUpUserResponse* response) override;
 
  private:
+  FRIEND_TEST(ServiceTest, ConfigureContainerGuest_BaguetteCrashReporterCheck);
+
+  bool NeedsBaguetteCrashReporterInit() const;
+
   bool maitred_is_pid1_;
 
   std::unique_ptr<vm_tools::maitred::Init> init_;
@@ -176,6 +189,10 @@ class ServiceImpl final : public vm_tools::Maitred::Service {
   base::FilePath localtime_file_path_;
   // Path to zoneinfo directory
   base::FilePath zoneinfo_file_path_;
+  // Path to kernel core_pattern sysctl file
+  base::FilePath core_pattern_path_;
+  // Path to garcon container token file
+  base::FilePath container_token_path_;
 
   std::unique_ptr<brillo::StorageBalloon> balloon_;
   // Lock to serialize balloon update operation.

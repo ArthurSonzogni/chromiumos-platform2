@@ -1820,6 +1820,7 @@ StartVmResponse Service::StartVmInternal(StartVmRequest request,
 
   if (!vm_token.empty() &&
       !vm->ConfigureContainerGuest(vm_token, request.vm_username(),
+                                   classification == apps::VmType::BAGUETTE,
                                    &failure_reason)) {
     failure_reason =
         "Failed to configure the container guest: " + failure_reason;

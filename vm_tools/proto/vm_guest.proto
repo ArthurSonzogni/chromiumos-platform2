@@ -84,6 +84,9 @@ message ConfigureContainerGuestRequest {
   // Optional suggested username of the owner of the VM. Only used by
   // VM types that support dynamic usernames.
   string vm_username = 2;
+  // If true, ensure Baguette crash_reporter is initialized in the guest if not
+  // already configured (fallback for images without crash-reporter.service).
+  bool enable_baguette_crash_reporter = 3;
 }
 
 // Description of a single process that should be spawned by maitre'd.

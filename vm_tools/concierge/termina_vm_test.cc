@@ -78,6 +78,15 @@ class TerminaVmTest : public ::testing::Test {
     return std::move(mount_requests_);
   }
 
+  const std::vector<vm_tools::ConfigureContainerGuestRequest>&
+  configure_container_guest_requests() const {
+    return configure_container_guest_requests_;
+  }
+  void AddConfigureContainerGuestRequest(
+      const vm_tools::ConfigureContainerGuestRequest& request) {
+    configure_container_guest_requests_.push_back(request);
+  }
+
  protected:
   // ::testing::Test overrides.
   void SetUp() override;
@@ -109,6 +118,9 @@ class TerminaVmTest : public ::testing::Test {
   // that they expect a TerminaVm to receive.  These will be moved to the
   // FakeMaitredService the firest time it receives a Mount RPC.
   std::deque<vm_tools::MountRequest> mount_requests_;
+
+  std::vector<vm_tools::ConfigureContainerGuestRequest>
+      configure_container_guest_requests_;
 
   // Set when a failure occurs.
   bool failed_{false};
@@ -193,6 +205,10 @@ class FakeMaitredService final : public vm_tools::Maitred::Service {
       grpc::ServerContext* ctx,
       const vm_tools::UpdateStorageBalloonRequest* request,
       vm_tools::UpdateStorageBalloonResponse* response) override;
+  grpc::Status ConfigureContainerGuest(
+      grpc::ServerContext* ctx,
+      const vm_tools::ConfigureContainerGuestRequest* request,
+      vm_tools::EmptyMessage* response) override;
 
  private:
   // Populated the first time this class receives a LaunchProcess RPC.
@@ -330,6 +346,14 @@ grpc::Status FakeMaitredService::UpdateStorageBalloon(
     const vm_tools::UpdateStorageBalloonRequest* request,
     vm_tools::UpdateStorageBalloonResponse* response) {
   *response = {};
+  return grpc::Status::OK;
+}
+
+grpc::Status FakeMaitredService::ConfigureContainerGuest(
+    grpc::ServerContext* ctx,
+    const vm_tools::ConfigureContainerGuestRequest* request,
+    vm_tools::EmptyMessage* response) {
+  vm_test_->AddConfigureContainerGuestRequest(*request);
   return grpc::Status::OK;
 }
 
@@ -504,6 +528,24 @@ TEST_F(TerminaVmTest, GetVmEnterpriseReportingInfo) {
 
 TEST_F(TerminaVmTest, HandleStatefulUpdate) {
   vm_->HandleStatefulUpdate({});
+}
+
+TEST_F(TerminaVmTest, ConfigureContainerGuest) {
+  std::string out_error;
+  EXPECT_TRUE(
+      vm_->ConfigureContainerGuest("token1", "user1", true, &out_error));
+  EXPECT_TRUE(
+      vm_->ConfigureContainerGuest("token2", "user2", false, &out_error));
+
+  const auto& requests = configure_container_guest_requests();
+  ASSERT_EQ(requests.size(), 2u);
+  EXPECT_EQ(requests[0].container_token(), "token1");
+  EXPECT_EQ(requests[0].vm_username(), "user1");
+  EXPECT_TRUE(requests[0].enable_baguette_crash_reporter());
+
+  EXPECT_EQ(requests[1].container_token(), "token2");
+  EXPECT_EQ(requests[1].vm_username(), "user2");
+  EXPECT_FALSE(requests[1].enable_baguette_crash_reporter());
 }
 
 }  // namespace concierge

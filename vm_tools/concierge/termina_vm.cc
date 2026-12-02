@@ -407,6 +407,7 @@ bool TerminaVm::ConfigureNetwork(
 
 bool TerminaVm::ConfigureContainerGuest(const std::string& vm_token,
                                         const std::string& vm_username,
+                                        bool enable_baguette_crash_reporter,
                                         std::string* out_error) {
   LOG(INFO) << "Configuring container guest for for VM " << vsock_cid_;
 
@@ -415,6 +416,7 @@ bool TerminaVm::ConfigureContainerGuest(const std::string& vm_token,
 
   request.set_container_token(vm_token);
   request.set_vm_username(vm_username);
+  request.set_enable_baguette_crash_reporter(enable_baguette_crash_reporter);
 
   grpc::ClientContext ctx;
   ctx.set_deadline(gpr_time_add(

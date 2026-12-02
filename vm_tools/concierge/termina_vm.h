@@ -122,6 +122,7 @@ class TerminaVm final : public VmBaseImpl {
   // endpoint using |vm_token| as the container token.
   bool ConfigureContainerGuest(const std::string& vm_token,
                                const std::string& vm_username,
+                               bool enable_baguette_crash_reporter,
                                std::string* out_error);
 
   // Mounts a file system inside the VM.  Both |source| (if it is a file path)

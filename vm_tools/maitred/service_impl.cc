@@ -33,6 +33,7 @@
 #include <iterator>
 #include <map>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -49,6 +50,7 @@
 #include <base/process/process_iterator.h>
 #include <base/strings/strcat.h>
 #include <base/strings/string_number_conversions.h>
+#include <base/strings/string_split.h>
 #include <base/strings/string_util.h>
 #include <base/strings/stringprintf.h>
 #include <base/synchronization/lock.h>
@@ -83,6 +85,9 @@ constexpr char kTmpResolvConfPath[] = "/run/resolv.conf.tmp";
 
 constexpr char kLocaltimePath[] = "/etc/localtime";
 constexpr char kZoneInfoPath[] = "/usr/share/zoneinfo";
+constexpr char kCorePatternPath[] = "/proc/sys/kernel/core_pattern";
+constexpr char kBaguetteCrashReporterPath[] =
+    "/opt/google/cros-containers/bin/crash_reporter";
 
 constexpr int64_t kGiB = 1024 * 1024 * 1024;
 
@@ -105,6 +110,37 @@ string AddressToString(uint32_t address) {
   }
 
   return string(buf);
+}
+
+// Look up a passwd entry thread-safely via `lookup(pwd_buf, buf, len, &pwd)`,
+// retrying on EINTR and growing `buf` on ERANGE.
+template <typename LookupFn>
+struct passwd* LookupPasswd(LookupFn lookup,
+                            struct passwd* pwd_buf,
+                            std::vector<char>* buf) {
+  ssize_t buf_size = sysconf(_SC_GETPW_R_SIZE_MAX);
+  if (buf_size <= 0) {
+    buf_size = 16384;
+  }
+  buf->resize(buf_size);
+  struct passwd* pwd = nullptr;
+  int err = 0;
+  while (true) {
+    err = lookup(pwd_buf, buf->data(), buf->size(), &pwd);
+    if (err == EINTR) {
+      continue;
+    }
+    if (err == ERANGE && buf->size() < 1024 * 1024) {
+      buf->resize(buf->size() * 2);
+      continue;
+    }
+    break;
+  }
+  if (err != 0) {
+    LOG(ERROR) << "passwd lookup failed: " << base::safe_strerror(err);
+    return nullptr;
+  }
+  return pwd;
 }
 
 // Set a network interface's flags to be up and running. Returns 0 on success,
@@ -237,7 +273,9 @@ ServiceImpl::ServiceImpl(std::unique_ptr<vm_tools::maitred::Init> init,
                 {"LXD_CONF", "/mnt/stateful/lxd_conf"}}),
       stateful_mount_(base::FilePath("/mnt/stateful")),
       localtime_file_path_(kLocaltimePath),
-      zoneinfo_file_path_(kZoneInfoPath) {}
+      zoneinfo_file_path_(kZoneInfoPath),
+      core_pattern_path_(kCorePatternPath),
+      container_token_path_(vm_tools::kGarconContainerTokenFile) {}
 
 bool ServiceImpl::Init() {
   string error;
@@ -631,6 +669,23 @@ grpc::Status ServiceImpl::OnHostNetworkChanged(
   return grpc::Status::OK;
 }
 
+bool ServiceImpl::NeedsBaguetteCrashReporterInit() const {
+  std::string core_pattern;
+  if (!base::ReadFileToString(core_pattern_path_, &core_pattern) ||
+      core_pattern.empty() || core_pattern[0] != '|') {
+    return true;
+  }
+  std::vector<std::string_view> tokens =
+      base::SplitStringPiece(core_pattern, base::kWhitespaceASCII,
+                             base::TRIM_WHITESPACE, base::SPLIT_WANT_NONEMPTY);
+  if (tokens.empty() ||
+      tokens[0] != base::StrCat({"|", kBaguetteCrashReporterPath})) {
+    return true;
+  }
+  return std::ranges::find(tokens.begin() + 1, tokens.end(), "--baguette") ==
+         tokens.end();
+}
+
 grpc::Status ServiceImpl::ConfigureContainerGuest(
     grpc::ServerContext* ctx,
     const vm_tools::ConfigureContainerGuestRequest* request,
@@ -638,8 +693,26 @@ grpc::Status ServiceImpl::ConfigureContainerGuest(
   LOG(INFO) << "Received ConfigureContainerGuest request";
   Init::ProcessLaunchInfo launch_info;
 
+  if (request->enable_baguette_crash_reporter() &&
+      NeedsBaguetteCrashReporterInit()) {
+    if (!init_) {
+      LOG(ERROR) << "Cannot spawn crash_reporter registration without Init";
+    } else if (!init_->Spawn(
+                   {kBaguetteCrashReporterPath, "--init", "--baguette"},
+                   {} /*env*/, false /*respawn*/, false /*use_console*/,
+                   true /*wait_for_exit*/, &launch_info)) {
+      LOG(ERROR) << "Failed to spawn crash_reporter registration";
+    } else if (launch_info.status != Init::ProcessStatus::EXITED ||
+               launch_info.code != 0) {
+      LOG(ERROR) << "Failed to register crash_reporter (status="
+                 << static_cast<int>(launch_info.status)
+                 << ", code=" << launch_info.code
+                 << "): " << launch_info.output;
+    }
+  }
+
   base::ScopedFD token_fd(
-      HANDLE_EINTR(open(vm_tools::kGarconContainerTokenFile,
+      HANDLE_EINTR(open(container_token_path_.value().c_str(),
                         O_CREAT | O_WRONLY | O_TRUNC | O_CLOEXEC, 0644)));
   if (!token_fd.is_valid()) {
     return grpc::Status(grpc::INTERNAL,
@@ -652,8 +725,7 @@ grpc::Status ServiceImpl::ConfigureContainerGuest(
     return grpc::Status(grpc::INTERNAL,
                         "failed to write container token to file");
   }
-  LOG(INFO) << "Wrote container token to "
-            << vm_tools::kGarconContainerTokenFile;
+  LOG(INFO) << "Wrote container token to " << container_token_path_;
 
 #if USE_VM_BOREALIS
   // Run garcon.
@@ -1224,8 +1296,14 @@ grpc::Status ServiceImpl::SetUpUser(grpc::ServerContext* ctx,
     return grpc::Status(grpc::INVALID_ARGUMENT, "new uid cannot be 0");
   }
 
-  struct passwd* pwd = getpwuid(uid);
-  if ((pwd != NULL) && (request->username() != pwd->pw_name)) {
+  struct passwd pwd_buf{};
+  std::vector<char> pw_storage;
+  struct passwd* pwd = LookupPasswd(
+      [uid](struct passwd* buf, char* data, size_t len, struct passwd** res) {
+        return getpwuid_r(uid, buf, data, len, res);
+      },
+      &pwd_buf, &pw_storage);
+  if ((pwd != nullptr) && (request->username() != pwd->pw_name)) {
     response->set_failure_reason("Another user with uid " +
                                  std::to_string(uid) + " already exists");
     response->set_username(pwd->pw_name);
@@ -1234,7 +1312,13 @@ grpc::Status ServiceImpl::SetUpUser(grpc::ServerContext* ctx,
   }
 
   bool user_exists = false;
-  if ((pwd = getpwnam(request->username().c_str())) != NULL) {
+  pwd = LookupPasswd(
+      [&request](struct passwd* buf, char* data, size_t len,
+                 struct passwd** res) {
+        return getpwnam_r(request->username().c_str(), buf, data, len, res);
+      },
+      &pwd_buf, &pw_storage);
+  if (pwd != nullptr) {
     user_exists = true;
     if (pwd->pw_uid != uid) {
       response->set_failure_reason("User exists, but with a different uid: " +
