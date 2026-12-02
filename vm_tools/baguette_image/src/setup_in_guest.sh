@@ -86,12 +86,14 @@ main() {
   install -D -m 0644 -t /usr/local/lib/systemd/journald.conf.d \
     "${DATA_ROOT}/usr/local/lib/systemd/journald.conf.d/50-console.conf"
   install -D -m 0644 -t /usr/local/lib/systemd/system \
+    "${DATA_ROOT}/usr/local/lib/systemd/system/crash-reporter.service" \
     "${DATA_ROOT}/usr/local/lib/systemd/system/first-boot-cros.service" \
     "${DATA_ROOT}/usr/local/lib/systemd/system/maitred.service" \
     "${DATA_ROOT}/usr/local/lib/systemd/system/opt-google-cros\\x2dcontainers.mount" \
     "${DATA_ROOT}/usr/local/lib/systemd/system/update-cros-list.service" \
     "${DATA_ROOT}/usr/local/lib/systemd/system/vshd.service"
-  systemctl enable maitred.service update-cros-list.service vshd.service \
+  systemctl enable crash-reporter.service maitred.service \
+    update-cros-list.service vshd.service \
     'opt-google-cros\x2dcontainers.mount' first-boot-cros.service
 
   install -D -m 0440 -t /etc/sudoers.d \

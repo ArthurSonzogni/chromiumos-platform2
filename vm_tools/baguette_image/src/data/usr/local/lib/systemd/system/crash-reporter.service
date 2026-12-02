@@ -1,0 +1,17 @@
+[Unit]
+Description=Initialize ChromeOS crash_reporter for Baguette
+DefaultDependencies=no
+Requires=opt-google-cros\x2dcontainers.mount
+After=opt-google-cros\x2dcontainers.mount sysinit.target systemd-journald-dev-log.socket
+Before=maitred.service vshd.service cros-port-listener.service basic.target shutdown.target
+Conflicts=shutdown.target
+ConditionFileIsExecutable=/opt/google/cros-containers/bin/crash_reporter
+ConditionPathExists=/opt/google/cros-containers/etc/baguette_crash_filter.textproto
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/opt/google/cros-containers/bin/crash_reporter --init --baguette
+
+[Install]
+WantedBy=basic.target
