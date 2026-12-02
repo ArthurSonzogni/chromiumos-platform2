@@ -2,8 +2,6 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-mod proto_print_gen;
-
 use std::path::PathBuf;
 
 fn find_dbus_proto_dir() -> PathBuf {
@@ -23,7 +21,6 @@ fn find_dbus_proto_dir() -> PathBuf {
 
 fn main() {
     println!("cargo:rerun-if-changed=cli/build.rs");
-    println!("cargo:rerun-if-changed=cli/proto_print_gen.rs");
     println!("cargo:rerun-if-changed=signature_sealed_data.proto");
     println!("cargo:rerun-if-changed=timestamp.proto");
     println!("cargo:rerun-if-changed=vault_keyset.proto");
@@ -42,10 +39,6 @@ fn main() {
             "vault_keyset.proto",
         ]);
     codegen.run_from_script();
-
-    let out_path = PathBuf::from(std::env::var("OUT_DIR").expect("OUT_DIR not set"))
-        .join("proto_print_generated.rs");
-    proto_print_gen::generate_proto_printers(&dbus_proto_dir, &out_path);
 
     println!("cargo:rerun-if-env-changed=OUT");
     if let Ok(out_dir) = std::env::var("OUT") {

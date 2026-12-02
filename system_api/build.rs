@@ -185,24 +185,28 @@ fn generate_protos(source_dir: &Path, protos: &[(&str, &str)]) -> Result<()> {
     fs::create_dir_all(&out_dir)?;
 
     let mut out = File::create(out_dir.join("include_protos.rs"))?;
+    let parent_input_dir = source_dir.join("system_api/dbus");
+    let mut proto_print = proto_print_gen::Codegen::new();
+    proto_print.include(&parent_input_dir);
 
     for (module, input_path) in protos {
         let input_path = source_dir.join(input_path);
         let input_dir = input_path.parent().unwrap();
-        let parent_input_dir = source_dir.join("system_api/dbus");
 
         // Invoke protobuf compiler.
         protobuf_codegen::Codegen::new()
             .input(input_path.as_os_str().to_str().unwrap())
             .include(input_dir.as_os_str().to_str().unwrap())
-            .include(parent_input_dir)
+            .include(&parent_input_dir)
             .out_dir(&out_dir)
             .run()
             .expect("protoc");
 
         // Write out a `mod` that refers to the generated module.
         writeln!(out, "pub mod {};", module)?;
+        proto_print.proto(format!("crate::{}", module), &input_path);
     }
+    proto_print.write_to_file(out_dir.join("proto_print.rs"))?;
     Ok(())
 }
 

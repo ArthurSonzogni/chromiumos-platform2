@@ -7,7 +7,6 @@ mod args;
 mod crypto;
 mod dbus_client;
 mod printer;
-mod proto_print;
 mod protos {
     pub use system_api::key;
     include!(concat!(env!("OUT_DIR"), "/protos/mod.rs"));

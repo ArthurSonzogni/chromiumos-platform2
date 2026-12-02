@@ -1,0 +1,9 @@
+[package]
+name = "proto_print_gen"
+version = "0.1.0"
+authors = ["The ChromiumOS Authors"]
+edition = "2021"
+
+[dependencies]
+protobuf = "3.2"
+protobuf-parse = "3.2"

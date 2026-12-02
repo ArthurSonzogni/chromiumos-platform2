@@ -1,0 +1,692 @@
+// Copyright 2026 The ChromiumOS Authors
+// Use of this source code is governed by a BSD-style license that can be
+// found in the LICENSE file.
+
+//! Build-time Rust code generator for printing `LITE_RUNTIME` protobufs in the
+//! same debug text format as `libhwsec-foundation/utility/proto_print.py`.
+
+use std::borrow::Cow;
+use std::collections::HashSet;
+use std::error::Error;
+use std::fmt::Write as _;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use protobuf::descriptor::field_descriptor_proto::{Label, Type};
+use protobuf::descriptor::{DescriptorProto, EnumDescriptorProto, FieldDescriptorProto};
+use protobuf_parse::{camel_case, snake_case, Parser};
+
+const DEFAULT_SHARED_TRAIT_PATH: &str = "::proto_print::ProtoDebugPrint";
+const DEFAULT_LOCAL_TRAIT_NAME: &str = "ProtoDebugPrint";
+
+const LOCAL_TRAIT_DEF: &str = "\
+pub trait ProtoDebugPrint {
+    fn fmt_proto_debug(&self, out: &mut String, indent: usize);
+
+    fn get_proto_debug_string(&self) -> String {
+        let mut out = String::new();
+        self.fmt_proto_debug(&mut out, 0);
+        out
+    }
+}
+
+impl<E: ProtoDebugPrint + ::protobuf::Enum> ProtoDebugPrint for ::protobuf::EnumOrUnknown<E> {
+    fn fmt_proto_debug(&self, out: &mut String, indent: usize) {
+        match self.enum_value() {
+            Ok(v) => v.fmt_proto_debug(out, indent),
+            Err(_) => out.push_str(\"<unknown>\"),
+        }
+    }
+}
+
+impl<T: ProtoDebugPrint> ProtoDebugPrint for Box<T> {
+    fn fmt_proto_debug(&self, out: &mut String, indent: usize) {
+        (**self).fmt_proto_debug(out, indent);
+    }
+}
+
+";
+
+const RUST_KEYWORDS: &[&str] = &[
+    "_", "abstract", "alignof", "as", "async", "await", "become", "box", "break", "const",
+    "continue", "crate", "do", "dyn", "else", "enum", "extern", "false", "final", "fn", "for",
+    "if", "impl", "in", "let", "loop", "macro", "match", "mod", "move", "mut", "offsetof",
+    "override", "priv", "proc", "pub", "pure", "ref", "return", "Self", "self", "sizeof", "static",
+    "struct", "super", "trait", "true", "type", "typeof", "unsafe", "unsized", "use", "virtual",
+    "where", "while", "yield",
+];
+
+/// Builder for generating `ProtoDebugPrint` implementations from `.proto` files.
+#[derive(Debug, Default)]
+pub struct Codegen {
+    includes: Vec<PathBuf>,
+    protos: Vec<(String, PathBuf)>,
+    trait_path: Option<String>,
+    emit_local_trait: bool,
+    cargo_rerun_if_changed: bool,
+}
+
+impl Codegen {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Adds a `.proto` import search directory.
+    pub fn include(&mut self, dir: impl AsRef<Path>) -> &mut Self {
+        self.includes.push(dir.as_ref().to_path_buf());
+        self
+    }
+
+    /// Adds multiple `.proto` import search directories.
+    pub fn includes<I, P>(&mut self, dirs: I) -> &mut Self
+    where
+        I: IntoIterator<Item = P>,
+        P: AsRef<Path>,
+    {
+        for dir in dirs {
+            self.include(dir);
+        }
+        self
+    }
+
+    /// Registers a `.proto` file and the Rust module path where `protobuf-codegen`
+    /// placed its generated types (e.g. `"crate::auth_factor"` or `"system_api::rpc"`).
+    pub fn proto(
+        &mut self,
+        rust_mod_path: impl Into<String>,
+        proto_path: impl AsRef<Path>,
+    ) -> &mut Self {
+        self.protos
+            .push((rust_mod_path.into(), proto_path.as_ref().to_path_buf()));
+        self
+    }
+
+    /// Overrides the trait path used in generated `impl` blocks.
+    /// Defaults to `"::proto_print::ProtoDebugPrint"` (or `"ProtoDebugPrint"` when
+    /// `emit_local_trait(true)` is set).
+    pub fn trait_path(&mut self, path: impl Into<String>) -> &mut Self {
+        self.trait_path = Some(path.into());
+        self
+    }
+
+    /// When enabled, emits a local `pub trait ProtoDebugPrint` and blanket impls
+    /// for `EnumOrUnknown<E>` and `Box<T>` at the top of the generated file.
+    /// Useful for leaf binaries printing protos owned by upstream crates that do
+    /// not implement `proto_print::ProtoDebugPrint`.
+    pub fn emit_local_trait(&mut self, emit: bool) -> &mut Self {
+        self.emit_local_trait = emit;
+        self
+    }
+
+    /// When enabled, prints `cargo:rerun-if-changed=<path>` for each registered `.proto`.
+    pub fn cargo_rerun_if_changed(&mut self, emit: bool) -> &mut Self {
+        self.cargo_rerun_if_changed = emit;
+        self
+    }
+
+    fn effective_trait_path(&self) -> &str {
+        if let Some(ref custom) = self.trait_path {
+            custom.as_str()
+        } else if self.emit_local_trait {
+            DEFAULT_LOCAL_TRAIT_NAME
+        } else {
+            DEFAULT_SHARED_TRAIT_PATH
+        }
+    }
+
+    /// Parses all registered `.proto` files and returns the generated Rust source.
+    pub fn generate_to_string(&self) -> Result<String, Box<dyn Error>> {
+        let mut generated =
+            String::from("// THIS CODE IS GENERATED by proto_print_gen. Do not edit.\n\n");
+        if self.emit_local_trait {
+            generated.push_str(LOCAL_TRAIT_DEF);
+        }
+
+        let trait_path = self.effective_trait_path();
+        for (rust_mod_path, proto_path) in &self.protos {
+            if self.cargo_rerun_if_changed {
+                println!("cargo:rerun-if-changed={}", proto_path.display());
+            }
+
+            let mut parser = Parser::new();
+            parser.pure();
+            let mut seen_includes = HashSet::new();
+            if let Some(parent) = proto_path.parent() {
+                if !parent.as_os_str().is_empty() && seen_includes.insert(parent.to_path_buf()) {
+                    parser.include(parent);
+                }
+            }
+            for inc in &self.includes {
+                if seen_includes.insert(inc.clone()) {
+                    parser.include(inc);
+                }
+            }
+            parser.input(proto_path);
+
+            let parsed = parser
+                .parse_and_typecheck()
+                .map_err(|e| format!("failed to parse {}: {}", proto_path.display(), e))?;
+            let target_rel = parsed
+                .relative_paths
+                .first()
+                .ok_or_else(|| format!("no parsed output for {}", proto_path.display()))?
+                .to_string();
+            let fd = parsed
+                .file_descriptors
+                .iter()
+                .find(|fd| fd.name() == target_rel)
+                .ok_or_else(|| {
+                    format!(
+                        "missing parsed descriptor {} for {}",
+                        target_rel,
+                        proto_path.display()
+                    )
+                })?;
+
+            let mut gen = FileGenerator {
+                out: &mut generated,
+                trait_path,
+                package: fd.package(),
+                is_proto2: fd.syntax() != "proto3",
+                msg_ancestors: Vec::new(),
+            };
+            for enum_proto in &fd.enum_type {
+                gen.generate_enum_printer(rust_mod_path, enum_proto);
+            }
+            for msg_proto in &fd.message_type {
+                gen.generate_message_printer(rust_mod_path, msg_proto);
+            }
+        }
+
+        Ok(generated)
+    }
+
+    /// Generates the Rust source and writes it to `out_path`.
+    pub fn write_to_file(&self, out_path: impl AsRef<Path>) -> Result<(), Box<dyn Error>> {
+        let out_path = out_path.as_ref();
+        let generated = self.generate_to_string()?;
+        fs::write(out_path, generated)
+            .map_err(|e| format!("failed to write {}: {}", out_path.display(), e))?;
+        Ok(())
+    }
+}
+
+fn escape_rust_ident(s: &str) -> Cow<'_, str> {
+    if RUST_KEYWORDS.contains(&s) {
+        Cow::Owned(format!("{}_", s))
+    } else {
+        Cow::Borrowed(s)
+    }
+}
+
+fn capitalize(s: &str) -> String {
+    let mut chars = s.chars();
+    match chars.next() {
+        None => String::new(),
+        Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
+    }
+}
+
+fn find_map_entry<'a>(
+    full_proto_name: &str,
+    msg: &'a DescriptorProto,
+    field: &FieldDescriptorProto,
+) -> Option<&'a DescriptorProto> {
+    if field.label() != Label::LABEL_REPEATED || field.type_() != Type::TYPE_MESSAGE {
+        return None;
+    }
+    let type_name = field.type_name();
+    msg.nested_type.iter().find(|nested| {
+        nested.options.map_entry() && type_name == format!(".{}.{}", full_proto_name, nested.name())
+    })
+}
+
+fn write_value_format(
+    out: &mut String,
+    trait_path: &str,
+    var_name: &str,
+    field_type: Type,
+    field_name: &str,
+    indent_expr: &str,
+) {
+    match field_type {
+        Type::TYPE_BOOL => {
+            writeln!(
+                out,
+                "            out.push_str(if *{} {{ \"true\" }} else {{ \"false\" }});",
+                var_name
+            )
+            .unwrap();
+        }
+        Type::TYPE_INT32
+        | Type::TYPE_SINT32
+        | Type::TYPE_SFIXED32
+        | Type::TYPE_INT64
+        | Type::TYPE_SINT64
+        | Type::TYPE_SFIXED64
+        | Type::TYPE_FLOAT
+        | Type::TYPE_DOUBLE => {
+            writeln!(
+                out,
+                "            write!(out, \"{{}}\", {}).unwrap();",
+                var_name
+            )
+            .unwrap();
+        }
+        Type::TYPE_UINT32 | Type::TYPE_FIXED32 => {
+            writeln!(
+                out,
+                "            write!(out, \"{{}} (0x{{:08X}})\", {0}, {0}).unwrap();",
+                var_name
+            )
+            .unwrap();
+        }
+        Type::TYPE_UINT64 | Type::TYPE_FIXED64 => {
+            writeln!(
+                out,
+                "            write!(out, \"{{}} (0x{{:016X}})\", {0}, {0}).unwrap();",
+                var_name
+            )
+            .unwrap();
+        }
+        Type::TYPE_STRING => {
+            writeln!(out, "            out.push_str({});", var_name).unwrap();
+        }
+        Type::TYPE_BYTES => {
+            writeln!(
+                out,
+                "            for &b in {} {{ write!(out, \"{{:02X}}\", b).unwrap(); }}",
+                var_name
+            )
+            .unwrap();
+        }
+        Type::TYPE_ENUM | Type::TYPE_MESSAGE => {
+            writeln!(
+                out,
+                "            {}::fmt_proto_debug({}, out, {});",
+                trait_path, var_name, indent_expr
+            )
+            .unwrap();
+        }
+        Type::TYPE_GROUP => {
+            panic!("unsupported protobuf group field: {}", field_name);
+        }
+    }
+}
+
+struct FileGenerator<'a> {
+    out: &'a mut String,
+    trait_path: &'a str,
+    package: &'a str,
+    is_proto2: bool,
+    msg_ancestors: Vec<&'a str>,
+}
+
+impl<'a> FileGenerator<'a> {
+    fn generate_enum_printer(&mut self, mod_prefix: &str, enum_proto: &EnumDescriptorProto) {
+        let rust_enum_path = format!("{}::{}", mod_prefix, escape_rust_ident(enum_proto.name()));
+        writeln!(
+            self.out,
+            "impl {} for {} {{",
+            self.trait_path, rust_enum_path
+        )
+        .unwrap();
+        self.out
+            .push_str("    fn fmt_proto_debug(&self, out: &mut String, _indent: usize) {\n");
+        self.out.push_str("        out.push_str(match *self {\n");
+        let mut seen_numbers = HashSet::new();
+        for val in &enum_proto.value {
+            if !seen_numbers.insert(val.number()) {
+                continue;
+            }
+            let variant_ident = escape_rust_ident(val.name());
+            let label: Cow<'_, str> = if self.msg_ancestors.is_empty() {
+                Cow::Borrowed(val.name())
+            } else {
+                Cow::Owned(format!(
+                    "{}_{}_{}",
+                    self.msg_ancestors.join("_"),
+                    enum_proto.name(),
+                    val.name()
+                ))
+            };
+            writeln!(
+                self.out,
+                "            Self::{} => {:?},",
+                variant_ident, label
+            )
+            .unwrap();
+        }
+        self.out.push_str("        });\n");
+        self.out.push_str("    }\n");
+        self.out.push_str("}\n\n");
+    }
+
+    fn generate_message_printer(&mut self, mod_prefix: &str, msg: &'a DescriptorProto) {
+        if msg.options.map_entry() {
+            return;
+        }
+
+        let nested_mod = format!(
+            "{}::{}",
+            mod_prefix,
+            escape_rust_ident(&snake_case(msg.name()))
+        );
+        self.msg_ancestors.push(msg.name());
+
+        for nested_enum in &msg.enum_type {
+            self.generate_enum_printer(&nested_mod, nested_enum);
+        }
+        for nested_msg in &msg.nested_type {
+            self.generate_message_printer(&nested_mod, nested_msg);
+        }
+
+        let rel_proto_name = self.msg_ancestors.join(".");
+        let full_proto_name = if self.package.is_empty() {
+            rel_proto_name
+        } else {
+            format!("{}.{}", self.package, rel_proto_name)
+        };
+        self.msg_ancestors.pop();
+
+        let rust_msg_path = format!("{}::{}", mod_prefix, escape_rust_ident(msg.name()));
+
+        writeln!(
+            self.out,
+            "impl {} for {} {{",
+            self.trait_path, rust_msg_path
+        )
+        .unwrap();
+        self.out
+            .push_str("    fn fmt_proto_debug(&self, out: &mut String, indent: usize) {\n");
+        self.out.push_str("        use ::std::fmt::Write as _;\n");
+        writeln!(
+            self.out,
+            "        out.push_str(\"[{}] {{\\n\");",
+            full_proto_name
+        )
+        .unwrap();
+
+        for field in &msg.field {
+            let proto_name = field.name();
+            let rust_field = escape_rust_ident(proto_name);
+            let field_type = field.type_();
+
+            if let Some(map_entry) = find_map_entry(&full_proto_name, msg, field) {
+                let key_field = map_entry
+                    .field
+                    .iter()
+                    .find(|f| f.number() == 1)
+                    .expect("map entry missing key field");
+                let val_field = map_entry
+                    .field
+                    .iter()
+                    .find(|f| f.number() == 2)
+                    .expect("map entry missing value field");
+                writeln!(
+                    self.out,
+                    "        write!(out, \"{{:indent$}}  {}: {{{{\", \"\").unwrap();",
+                    proto_name
+                )
+                .unwrap();
+                writeln!(
+                    self.out,
+                    "        let mut entries: Vec<_> = self.{}.iter().collect();",
+                    rust_field
+                )
+                .unwrap();
+                self.out
+                    .push_str("        entries.sort_by_key(|&(k, _)| k);\n");
+                self.out
+                    .push_str("        for (i, &(k, v)) in entries.iter().enumerate() {\n");
+                self.out
+                    .push_str("            if i > 0 { out.push(','); }\n");
+                self.out
+                    .push_str("            write!(out, \"\\n{:indent$}    \", \"\").unwrap();\n");
+                write_value_format(
+                    self.out,
+                    self.trait_path,
+                    "k",
+                    key_field.type_(),
+                    proto_name,
+                    "indent + 4",
+                );
+                self.out.push_str("            out.push_str(\": \");\n");
+                write_value_format(
+                    self.out,
+                    self.trait_path,
+                    "v",
+                    val_field.type_(),
+                    proto_name,
+                    "indent + 4",
+                );
+                self.out
+                    .push_str("            if i + 1 == entries.len() {\n");
+                self.out
+                    .push_str("                write!(out, \"\\n{:indent$}  \", \"\").unwrap();\n");
+                self.out.push_str("            }\n");
+                self.out.push_str("        }\n");
+                self.out.push_str("        out.push_str(\"}\\n\");\n");
+            } else if field.label() == Label::LABEL_REPEATED {
+                writeln!(
+                    self.out,
+                    "        write!(out, \"{{:indent$}}  {}: {{{{\", \"\").unwrap();",
+                    proto_name
+                )
+                .unwrap();
+                writeln!(
+                    self.out,
+                    "        for (i, v) in self.{}.iter().enumerate() {{",
+                    rust_field
+                )
+                .unwrap();
+                self.out
+                    .push_str("            if i > 0 { out.push(','); }\n");
+                self.out
+                    .push_str("            write!(out, \"\\n{:indent$}    \", \"\").unwrap();\n");
+                write_value_format(
+                    self.out,
+                    self.trait_path,
+                    "v",
+                    field_type,
+                    proto_name,
+                    "indent + 4",
+                );
+                writeln!(
+                    self.out,
+                    "            if i + 1 == self.{}.len() {{",
+                    rust_field
+                )
+                .unwrap();
+                self.out
+                    .push_str("                write!(out, \"\\n{:indent$}  \", \"\").unwrap();\n");
+                self.out.push_str("            }\n");
+                self.out.push_str("        }\n");
+                self.out.push_str("        out.push_str(\"}\\n\");\n");
+            } else if field.has_oneof_index() && !field.proto3_optional() {
+                let oneof_decl = usize::try_from(field.oneof_index())
+                    .ok()
+                    .and_then(|i| msg.oneof_decl.get(i))
+                    .unwrap_or_else(|| {
+                        panic!(
+                            "invalid oneof_index {} on {}.{}",
+                            field.oneof_index(),
+                            msg.name(),
+                            proto_name
+                        )
+                    });
+                let oneof_field = escape_rust_ident(oneof_decl.name());
+                let raw_oneof_enum = capitalize(oneof_decl.name());
+                let oneof_enum = escape_rust_ident(&raw_oneof_enum);
+                let raw_variant = camel_case(proto_name);
+                let variant = escape_rust_ident(&raw_variant);
+                writeln!(
+                    self.out,
+                    "        if let Some({}::{}::{}(ref v)) = self.{} {{",
+                    nested_mod, oneof_enum, variant, oneof_field
+                )
+                .unwrap();
+                writeln!(
+                    self.out,
+                    "            write!(out, \"{{:indent$}}  {}: \", \"\").unwrap();",
+                    proto_name
+                )
+                .unwrap();
+                write_value_format(
+                    self.out,
+                    self.trait_path,
+                    "v",
+                    field_type,
+                    proto_name,
+                    "indent + 2",
+                );
+                self.out.push_str("            out.push('\\n');\n");
+                self.out.push_str("        }\n");
+            } else if field_type == Type::TYPE_MESSAGE {
+                writeln!(
+                    self.out,
+                    "        if let Some(v) = self.{}.as_ref() {{",
+                    rust_field
+                )
+                .unwrap();
+                writeln!(
+                    self.out,
+                    "            write!(out, \"{{:indent$}}  {}: \", \"\").unwrap();",
+                    proto_name
+                )
+                .unwrap();
+                write_value_format(
+                    self.out,
+                    self.trait_path,
+                    "v",
+                    field_type,
+                    proto_name,
+                    "indent + 2",
+                );
+                self.out.push_str("            out.push('\\n');\n");
+                self.out.push_str("        }\n");
+            } else if self.is_proto2 || field.proto3_optional() {
+                writeln!(
+                    self.out,
+                    "        if let Some(ref v) = self.{} {{",
+                    rust_field
+                )
+                .unwrap();
+                writeln!(
+                    self.out,
+                    "            write!(out, \"{{:indent$}}  {}: \", \"\").unwrap();",
+                    proto_name
+                )
+                .unwrap();
+                write_value_format(
+                    self.out,
+                    self.trait_path,
+                    "v",
+                    field_type,
+                    proto_name,
+                    "indent + 2",
+                );
+                self.out.push_str("            out.push('\\n');\n");
+                self.out.push_str("        }\n");
+            } else {
+                self.out.push_str("        {\n");
+                writeln!(self.out, "            let v = &self.{};", rust_field).unwrap();
+                writeln!(
+                    self.out,
+                    "            write!(out, \"{{:indent$}}  {}: \", \"\").unwrap();",
+                    proto_name
+                )
+                .unwrap();
+                write_value_format(
+                    self.out,
+                    self.trait_path,
+                    "v",
+                    field_type,
+                    proto_name,
+                    "indent + 2",
+                );
+                self.out.push_str("            out.push('\\n');\n");
+                self.out.push_str("        }\n");
+            }
+        }
+
+        self.out
+            .push_str("        write!(out, \"{:indent$}}}\", \"\").unwrap();\n");
+        self.out.push_str("    }\n");
+        self.out.push_str("}\n\n");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new(name: &str) -> Self {
+            let path = std::env::temp_dir().join(format!(
+                "proto_print_gen_{}_{}",
+                name,
+                std::process::id()
+            ));
+            let _ = fs::remove_dir_all(&path);
+            fs::create_dir_all(&path).unwrap();
+            Self(path)
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn test_generate_shared_and_local_trait_modes() {
+        let dir = TempDir::new("modes");
+        let proto_path = dir.0.join("sample.proto");
+        fs::write(
+            &proto_path,
+            concat!(
+                "syntax = \"proto3\";\n",
+                "package demo;\n",
+                "message Item {\n",
+                "  enum Kind {\n",
+                "    option allow_alias = true;\n",
+                "    KIND_UNSPECIFIED = 0;\n",
+                "    KIND_PRIMARY = 1;\n",
+                "    KIND_ALIAS = 1;\n",
+                "  }\n",
+                "  Kind type = 1;\n",
+                "  bytes payload = 2;\n",
+                "  map<string, uint32> counts = 3;\n",
+                "}\n",
+            ),
+        )
+        .unwrap();
+
+        let shared = Codegen::new()
+            .proto("crate::sample", &proto_path)
+            .generate_to_string()
+            .unwrap();
+        assert!(!shared.contains("pub trait ProtoDebugPrint"));
+        assert!(shared.contains("impl ::proto_print::ProtoDebugPrint for crate::sample::Item"));
+        assert!(
+            shared.contains("impl ::proto_print::ProtoDebugPrint for crate::sample::item::Kind")
+        );
+        assert!(shared.contains("Self::KIND_PRIMARY => \"Item_Kind_KIND_PRIMARY\","));
+        assert!(!shared.contains("KIND_ALIAS"));
+        assert!(shared.contains("let v = &self.type_;"));
+        assert!(shared.contains("for &b in v { write!(out, \"{:02X}\", b).unwrap(); }"));
+        assert!(shared.contains("entries.sort_by_key(|&(k, _)| k);"));
+
+        let local = Codegen::new()
+            .emit_local_trait(true)
+            .proto("ext::sample", &proto_path)
+            .generate_to_string()
+            .unwrap();
+        assert!(local.contains("pub trait ProtoDebugPrint {"));
+        assert!(local.contains("impl ProtoDebugPrint for ext::sample::Item"));
+    }
+}

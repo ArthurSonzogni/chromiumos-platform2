@@ -7,11 +7,11 @@ use std::time::Duration;
 
 use dbus::blocking::Connection;
 use dbus::message::MatchRule;
+use proto_print::ProtoDebugPrint;
 use protobuf::{EnumOrUnknown, Message};
 use system_api::UserDataAuth::*;
 
 use crate::printer::Printer;
-use crate::proto_print::ProtoDebugPrint;
 
 pub const USER_DATA_AUTH_SERVICE_NAME: &str = "org.chromium.UserDataAuth";
 pub const USER_DATA_AUTH_SERVICE_PATH: &str = "/org/chromium/UserDataAuth";

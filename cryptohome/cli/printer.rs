@@ -5,9 +5,8 @@
 use std::io::{self, Write};
 use std::sync::Mutex;
 
+use proto_print::ProtoDebugPrint;
 use protobuf::Message;
-
-use crate::proto_print::ProtoDebugPrint;
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum OutputFormat {
