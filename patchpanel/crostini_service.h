@@ -13,7 +13,6 @@
 #include <string_view>
 #include <vector>
 
-#include <base/memory/weak_ptr.h>
 #include <chromeos/net-base/ipv4_address.h>
 #include <patchpanel/proto_bindings/patchpanel_service.pb.h>
 
@@ -155,11 +154,8 @@ class CrostiniService {
     return dev_mode_enabled_ || adb_sideloading_enabled_;
   }
 
-  // Checks ADB sideloading status and sets it to |adb_sideloading_enabled_|.
-  // Retries with a delay up to |kAdbSideloadMaxTry| times if the D-Bus query
-  // fails. If ADB sideloading is enabled, starts ADB port forwarding on all
-  // currently running Crostini VMs.
-  void CheckAdbSideloadingStatus(int num_try);
+  // Queries SessionManagerInterface.QueryAdbSideload synchronously over D-Bus.
+  bool QueryAdbSideloadingStatus();
 
   // Start and stop ADB traffic forwarding from Crostini's TAP device to
   // patchpanel's adb-proxy. |ifname| is the Crostini's TAP interface that
@@ -187,8 +183,6 @@ class CrostiniService {
   std::optional<ShillClient::Device> default_logical_device_;
   // Mapping of VM IDs to TAP devices
   std::map<uint64_t, std::unique_ptr<CrostiniDevice>> devices_;
-
-  base::WeakPtrFactory<CrostiniService> weak_factory_{this};
 };
 
 std::ostream& operator<<(std::ostream& stream,

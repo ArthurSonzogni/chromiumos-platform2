@@ -11,7 +11,6 @@
 
 #include <base/check.h>
 #include <base/logging.h>
-#include <base/task/single_thread_task_runner.h>
 #include <chromeos/constants/vm_tools.h>
 #include <chromeos/dbus/service_constants.h>
 // Ignore Wconversion warnings in dbus headers.
@@ -33,9 +32,6 @@ namespace patchpanel {
 namespace {
 constexpr int32_t kInvalidID = 0;
 constexpr int kDbusTimeoutMs = 200;
-// The maximum number of ADB sideloading query failures before stopping.
-constexpr int kAdbSideloadMaxTry = 5;
-constexpr base::TimeDelta kAdbSideloadUpdateDelay = base::Milliseconds(5000);
 
 std::ostream& operator<<(
     std::ostream& stream,
@@ -113,9 +109,6 @@ CrostiniService::CrostiniService(const scoped_refptr<dbus::Bus>& bus,
   DCHECK(forwarding_service_);
   DCHECK(system);
   dev_mode_enabled_ = system->IsDevModeEnabled();
-  if (!dev_mode_enabled_) {
-    CheckAdbSideloadingStatus(/*num_try=*/0);
-  }
 }
 
 CrostiniService::~CrostiniService() = default;
@@ -150,6 +143,12 @@ const CrostiniService::CrostiniDevice* CrostiniService::Start(
                                                   dev->tap_device_ifname());
     forwarding_service_->StartBroadcastForwarding(*default_logical_device_,
                                                   dev->tap_device_ifname());
+  }
+  if (!IsAdbForwardingEnabled() && QueryAdbSideloadingStatus()) {
+    adb_sideloading_enabled_ = true;
+    for (const auto& [_, existing_dev] : devices_) {
+      StartAdbPortForwarding(existing_dev->tap_device_ifname());
+    }
   }
   if (IsAdbForwardingEnabled()) {
     StartAdbPortForwarding(dev->tap_device_ifname());
@@ -304,12 +303,9 @@ void CrostiniService::StopAdbPortForwarding(std::string_view ifname) {
   datapath_->SetRouteLocalnet(ifname, false);
 }
 
-void CrostiniService::CheckAdbSideloadingStatus(int num_try) {
-  if (num_try >= kAdbSideloadMaxTry) {
-    LOG(WARNING) << __func__
-                 << ": Failed getting feature enablement status after "
-                 << num_try << " tries.";
-    return;
+bool CrostiniService::QueryAdbSideloadingStatus() {
+  if (!bus_) {
+    return false;
   }
 
   dbus::ObjectProxy* proxy = bus_->GetObjectProxy(
@@ -321,25 +317,17 @@ void CrostiniService::CheckAdbSideloadingStatus(int num_try) {
       proxy->CallMethodAndBlock(&method_call, kDbusTimeoutMs);
 
   if (!dbus_response.has_value() || !dbus_response.value()) {
-    base::SingleThreadTaskRunner::GetCurrentDefault()->PostDelayedTask(
-        FROM_HERE,
-        base::BindOnce(&CrostiniService::CheckAdbSideloadingStatus,
-                       weak_factory_.GetWeakPtr(), num_try + 1),
-        kAdbSideloadUpdateDelay);
-    return;
+    LOG(WARNING) << __func__ << ": Failed to query ADB sideloading status";
+    return false;
   }
 
   dbus::MessageReader reader(dbus_response.value().get());
-  reader.PopBool(&adb_sideloading_enabled_);
-  if (!adb_sideloading_enabled_) {
-    return;
+  bool enabled = false;
+  if (!reader.PopBool(&enabled)) {
+    LOG(ERROR) << __func__ << ": Failed to parse QueryAdbSideload response";
+    return false;
   }
-
-  // If ADB sideloading is enabled, start ADB forwarding on all configured
-  // Crostini's TAP interfaces.
-  for (const auto& [_, dev] : devices_) {
-    StartAdbPortForwarding(dev->tap_device_ifname());
-  }
+  return enabled;
 }
 
 void CrostiniService::OnShillDefaultLogicalDeviceChanged(
