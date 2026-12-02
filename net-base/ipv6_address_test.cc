@@ -112,6 +112,23 @@ TEST(IPv6AddressTest, IsLinkLocal) {
                   ->IsLinkLocal());
 }
 
+TEST(IPv6AddressTest, IsUniqueLocal) {
+  EXPECT_FALSE(IPv6Address::CreateFromString("::")->IsUniqueLocal());
+  EXPECT_FALSE(IPv6Address::CreateFromString("::1")->IsUniqueLocal());
+  EXPECT_FALSE(IPv6Address::CreateFromString("2001:db8::1")->IsUniqueLocal());
+  EXPECT_FALSE(IPv6Address::CreateFromString("fbff:ffff::1")->IsUniqueLocal());
+  EXPECT_FALSE(IPv6Address::CreateFromString("fe00::1")->IsUniqueLocal());
+  EXPECT_FALSE(IPv6Address::CreateFromString("fe80::1")->IsUniqueLocal());
+  EXPECT_FALSE(IPv6Address::CreateFromString("ff02::1")->IsUniqueLocal());
+
+  EXPECT_TRUE(IPv6Address::CreateFromString("fc00::")->IsUniqueLocal());
+  EXPECT_TRUE(IPv6Address::CreateFromString("fc00::1")->IsUniqueLocal());
+  EXPECT_TRUE(IPv6Address::CreateFromString("fd00:1234::1")->IsUniqueLocal());
+  EXPECT_TRUE(
+      IPv6Address::CreateFromString("fdff:ffff:ffff:ffff:ffff:ffff:ffff:ffff")
+          ->IsUniqueLocal());
+}
+
 TEST(IPv6AddressTest, In6Addr) {
   const struct in6_addr expected_addr = {
       {{0xfe, 0x80, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x1a, 0xa9, 0x05, 0xff,

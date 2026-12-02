@@ -85,6 +85,10 @@ class BRILLO_EXPORT IPv6Address {
   // range.
   bool IsLinkLocal() const;
 
+  // Returns true if this address is an IPv6 unique local address (ULA) in the
+  // fc00::/7 range (RFC 4193).
+  bool IsUniqueLocal() const;
+
   // Compares the byte value of |data_| with |rhs|.
   bool operator==(const IPv6Address& rhs) const;
   bool operator!=(const IPv6Address& rhs) const;

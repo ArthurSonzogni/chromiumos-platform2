@@ -50,6 +50,10 @@ bool IPv6Address::IsLinkLocal() const {
          data_[7] == 0;
 }
 
+bool IPv6Address::IsUniqueLocal() const {
+  return (data_[0] & 0xfe) == 0xfc;
+}
+
 bool IPv6Address::operator==(const IPv6Address& rhs) const {
   return data_ == rhs.data_;
 }
