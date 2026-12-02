@@ -36,6 +36,8 @@ MockDatapath::MockDatapath(MinijailedProcessRunner* process_runner,
   ON_CALL(*this, AddIPv6NeighborProxy).WillByDefault(Return(true));
   ON_CALL(*this, AddIPv6HostRoute).WillByDefault(Return(true));
   ON_CALL(*this, StartDownstreamNetwork).WillByDefault(Return(true));
+  ON_CALL(*this, AddAdbPortForwardRule).WillByDefault(Return(true));
+  ON_CALL(*this, AddAdbPortAccessRule).WillByDefault(Return(true));
 }
 
 MockDatapath::~MockDatapath() = default;

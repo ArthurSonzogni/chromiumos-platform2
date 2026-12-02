@@ -100,7 +100,8 @@ Manager::Manager(const base::FilePath& cmd_path,
                metrics_,
                system_,
                dbus_client_notifier_),
-      cros_svc_(bus, &addr_mgr_, &datapath_, this, dbus_client_notifier_),
+      cros_svc_(
+          bus, &addr_mgr_, &datapath_, this, dbus_client_notifier_, system_),
       network_monitor_svc_(base::BindRepeating(
           &Manager::OnNeighborReachabilityEvent, weak_factory_.GetWeakPtr())),
       clat_svc_(&datapath_, process_manager, system) {

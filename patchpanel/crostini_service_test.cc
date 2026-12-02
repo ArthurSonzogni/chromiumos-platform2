@@ -11,7 +11,11 @@
 #include <utility>
 #include <vector>
 
+#include <base/types/expected.h>
+#include <chromeos/dbus/service_constants.h>
 #include <chromeos/net-base/ipv4_address.h>
+#include <dbus/error.h>
+#include <dbus/message.h>
 #include <dbus/mock_bus.h>
 #include <dbus/mock_object_proxy.h>
 #include <gmock/gmock.h>
@@ -25,7 +29,7 @@
 #include "patchpanel/fake_process_runner.h"
 #include "patchpanel/mock_datapath.h"
 #include "patchpanel/mock_forwarding_service.h"
-#include "patchpanel/noop_system.h"
+#include "patchpanel/mock_system.h"
 #include "patchpanel/routing_service.h"
 
 using testing::_;
@@ -48,12 +52,26 @@ MATCHER_P(ShillDeviceHasInterfaceName, expected_ifname, "") {
   return arg.ifname == expected_ifname;
 }
 
+base::expected<std::unique_ptr<dbus::Response>, dbus::Error>
+CreateAdbSideloadResponse(dbus::MethodCall* method_call, bool enabled) {
+  EXPECT_EQ(method_call->GetInterface(),
+            login_manager::kSessionManagerInterface);
+  EXPECT_EQ(method_call->GetMember(),
+            login_manager::kSessionManagerQueryAdbSideload);
+  method_call->SetSerial(1);
+  auto response = dbus::Response::FromMethodCall(method_call);
+  dbus::MessageWriter writer(response.get());
+  writer.AppendBool(enabled);
+  return base::ok(std::move(response));
+}
+
 class CrostiniServiceTest : public testing::Test,
                             public patchpanel::DbusClientNotifier {
  protected:
   void SetUp() override {
     ON_CALL(*mock_bus_, GetObjectProxy)
         .WillByDefault(Return(mock_proxy_.get()));
+    ON_CALL(system_, IsDevModeEnabled).WillByDefault(Return(false));
     datapath_ =
         std::make_unique<NiceMock<MockDatapath>>(&process_runner_, &system_);
     addr_mgr_ = std::make_unique<AddressManager>();
@@ -62,9 +80,9 @@ class CrostiniServiceTest : public testing::Test,
   }
 
   std::unique_ptr<CrostiniService> NewService() {
-    return std::make_unique<CrostiniService>(mock_bus_, addr_mgr_.get(),
-                                             datapath_.get(),
-                                             forwarding_service_.get(), this);
+    return std::make_unique<CrostiniService>(
+        mock_bus_, addr_mgr_.get(), datapath_.get(), forwarding_service_.get(),
+        this, &system_);
   }
 
   // DbusClientNotifier overrides
@@ -86,13 +104,14 @@ class CrostiniServiceTest : public testing::Test,
   base::test::TaskEnvironment task_environment_{
       base::test::TaskEnvironment::MainThreadType::IO};
 
-  scoped_refptr<dbus::MockBus> mock_bus_{
-      new dbus::MockBus{dbus::Bus::Options{}}};
-  scoped_refptr<dbus::MockObjectProxy> mock_proxy_{new dbus::MockObjectProxy(
-      mock_bus_.get(), "interface", dbus::ObjectPath("/path"))};
+  scoped_refptr<NiceMock<dbus::MockBus>> mock_bus_{
+      new NiceMock<dbus::MockBus>{dbus::Bus::Options{}}};
+  scoped_refptr<NiceMock<dbus::MockObjectProxy>> mock_proxy_{
+      new NiceMock<dbus::MockObjectProxy>(
+          mock_bus_.get(), "interface", dbus::ObjectPath("/path"))};
 
   FakeProcessRunner process_runner_;
-  NoopSystem system_;
+  NiceMock<MockSystem> system_;
   std::unique_ptr<AddressManager> addr_mgr_;
   std::unique_ptr<MockDatapath> datapath_;
   std::unique_ptr<MockForwardingService> forwarding_service_;
@@ -638,6 +657,87 @@ TEST_F(CrostiniServiceTest, ConvertTerminaDevice) {
   EXPECT_EQ(expected_base_cidr.prefix_length(),
             proto_device.ipv4_subnet().prefix_len());
   EXPECT_EQ(NetworkDevice::TERMINA_VM, proto_device.guest_type());
+}
+
+TEST_F(CrostiniServiceTest, AdbPortForwardingEnabledInDevMode) {
+  constexpr uint64_t vm_id = 101;
+  ON_CALL(system_, IsDevModeEnabled).WillByDefault(Return(true));
+  EXPECT_CALL(*mock_proxy_, CallMethodAndBlock(_, _)).Times(0);
+
+  auto crostini = NewService();
+
+  EXPECT_CALL(*datapath_, AddTunTap("", _, _, "crosvm", DeviceMode::kTap))
+      .WillOnce(Return("vmtap0"));
+  EXPECT_CALL(*datapath_, AddIPv4Route).WillOnce(Return(true));
+  EXPECT_CALL(*datapath_, AddAdbPortForwardRule("vmtap0"))
+      .WillOnce(Return(true));
+  EXPECT_CALL(*datapath_, AddAdbPortAccessRule("vmtap0"))
+      .WillOnce(Return(true));
+  EXPECT_CALL(*datapath_, SetRouteLocalnet("vmtap0", true))
+      .WillOnce(Return(true));
+
+  ASSERT_NE(nullptr, crostini->Start(vm_id, CrostiniService::VMType::kTermina));
+  Mock::VerifyAndClearExpectations(datapath_.get());
+
+  EXPECT_CALL(*datapath_, DeleteAdbPortForwardRule("vmtap0"));
+  EXPECT_CALL(*datapath_, DeleteAdbPortAccessRule("vmtap0"));
+  EXPECT_CALL(*datapath_, SetRouteLocalnet("vmtap0", false))
+      .WillOnce(Return(true));
+  crostini->Stop(vm_id);
+}
+
+TEST_F(CrostiniServiceTest, AdbPortForwardingEnabledWithSideload) {
+  constexpr uint64_t vm_id = 101;
+  EXPECT_CALL(*mock_proxy_, CallMethodAndBlock(_, _))
+      .WillOnce(Invoke([](dbus::MethodCall* method_call, int) {
+        return CreateAdbSideloadResponse(method_call, /*enabled=*/true);
+      }));
+
+  auto crostini = NewService();
+
+  EXPECT_CALL(*datapath_, AddTunTap("", _, _, "crosvm", DeviceMode::kTap))
+      .WillOnce(Return("vmtap0"));
+  EXPECT_CALL(*datapath_, AddIPv4Route).WillOnce(Return(true));
+  EXPECT_CALL(*datapath_, AddAdbPortForwardRule("vmtap0"))
+      .WillOnce(Return(true));
+  EXPECT_CALL(*datapath_, AddAdbPortAccessRule("vmtap0"))
+      .WillOnce(Return(true));
+  EXPECT_CALL(*datapath_, SetRouteLocalnet("vmtap0", true))
+      .WillOnce(Return(true));
+
+  ASSERT_NE(nullptr, crostini->Start(vm_id, CrostiniService::VMType::kTermina));
+  Mock::VerifyAndClearExpectations(datapath_.get());
+
+  EXPECT_CALL(*datapath_, DeleteAdbPortForwardRule("vmtap0"));
+  EXPECT_CALL(*datapath_, DeleteAdbPortAccessRule("vmtap0"));
+  EXPECT_CALL(*datapath_, SetRouteLocalnet("vmtap0", false))
+      .WillOnce(Return(true));
+  crostini->Stop(vm_id);
+}
+
+TEST_F(CrostiniServiceTest, AdbPortForwardingDisabledWithoutDevModeOrSideload) {
+  constexpr uint64_t vm_id = 101;
+  EXPECT_CALL(*mock_proxy_, CallMethodAndBlock(_, _))
+      .WillOnce(Invoke([](dbus::MethodCall* method_call, int) {
+        return CreateAdbSideloadResponse(method_call, /*enabled=*/false);
+      }));
+
+  auto crostini = NewService();
+
+  EXPECT_CALL(*datapath_, AddTunTap("", _, _, "crosvm", DeviceMode::kTap))
+      .WillOnce(Return("vmtap0"));
+  EXPECT_CALL(*datapath_, AddIPv4Route).WillOnce(Return(true));
+  EXPECT_CALL(*datapath_, AddAdbPortForwardRule).Times(0);
+  EXPECT_CALL(*datapath_, AddAdbPortAccessRule).Times(0);
+  EXPECT_CALL(*datapath_, SetRouteLocalnet).Times(0);
+
+  ASSERT_NE(nullptr, crostini->Start(vm_id, CrostiniService::VMType::kTermina));
+  Mock::VerifyAndClearExpectations(datapath_.get());
+
+  EXPECT_CALL(*datapath_, DeleteAdbPortForwardRule).Times(0);
+  EXPECT_CALL(*datapath_, DeleteAdbPortAccessRule).Times(0);
+  EXPECT_CALL(*datapath_, SetRouteLocalnet).Times(0);
+  crostini->Stop(vm_id);
 }
 
 }  // namespace

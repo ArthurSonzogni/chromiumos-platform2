@@ -142,8 +142,22 @@ class MockDatapath : public Datapath {
               UpdateDoHProvidersForQoS,
               (IpFamily, const std::vector<net_base::IPAddress>&),
               (override));
-  bool AddAdbPortAccessRule(std::string_view ifname) override { return true; }
-  void DeleteAdbPortAccessRule(std::string_view ifname) override {}
+  MOCK_METHOD(bool,
+              AddAdbPortForwardRule,
+              (std::string_view ifname),
+              (override));
+  MOCK_METHOD(void,
+              DeleteAdbPortForwardRule,
+              (std::string_view ifname),
+              (override));
+  MOCK_METHOD(bool,
+              AddAdbPortAccessRule,
+              (std::string_view ifname),
+              (override));
+  MOCK_METHOD(void,
+              DeleteAdbPortAccessRule,
+              (std::string_view ifname),
+              (override));
   MOCK_METHOD(bool,
               CheckChain,
               (IpFamily family, Iptables::Table table, std::string_view chain),

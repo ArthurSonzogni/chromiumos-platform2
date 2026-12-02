@@ -24,6 +24,7 @@
 #include "patchpanel/ipc.h"
 #include "patchpanel/routing_service.h"
 #include "patchpanel/subnet.h"
+#include "patchpanel/system.h"
 
 namespace patchpanel {
 
@@ -122,7 +123,8 @@ class CrostiniService {
                   AddressManager* addr_mgr,
                   Datapath* datapath,
                   ForwardingService* forwarding_service,
-                  DbusClientNotifier* dbus_client_notifier);
+                  DbusClientNotifier* dbus_client_notifier,
+                  System* system);
   CrostiniService(const CrostiniService&) = delete;
   CrostiniService& operator=(const CrostiniService&) = delete;
 
@@ -146,15 +148,22 @@ class CrostiniService {
  private:
   std::unique_ptr<CrostiniDevice> AddTAP(VMType vm_type);
 
-  // Checks ADB sideloading status and set it to |adb_sideloading_enabled_|.
-  // This function will call itself again if ADB sideloading status is not
-  // known yet. Otherwise, it will process all currently running Crostini VMs.
-  void CheckAdbSideloadingStatus();
+  // Returns true if ADB traffic forwarding from Crostini TAP devices to
+  // patchpanel's adb-proxy should be enabled (either in developer mode or when
+  // ADB sideloading is allowed).
+  bool IsAdbForwardingEnabled() const {
+    return dev_mode_enabled_ || adb_sideloading_enabled_;
+  }
 
-  // Start and stop ADB traffic forwarding from Crostini's TAP device
+  // Checks ADB sideloading status and sets it to |adb_sideloading_enabled_|.
+  // Retries with a delay up to |kAdbSideloadMaxTry| times if the D-Bus query
+  // fails. If ADB sideloading is enabled, starts ADB port forwarding on all
+  // currently running Crostini VMs.
+  void CheckAdbSideloadingStatus(int num_try);
+
+  // Start and stop ADB traffic forwarding from Crostini's TAP device to
   // patchpanel's adb-proxy. |ifname| is the Crostini's TAP interface that
-  // will be forwarded. These methods call permission broker DBUS APIs to port
-  // forward and accept traffic.
+  // will be forwarded.
   void StartAdbPortForwarding(std::string_view ifname);
   void StopAdbPortForwarding(std::string_view ifname);
 
@@ -169,9 +178,11 @@ class CrostiniService {
   // Interface for notifying DBus client about CrostiniDevice creation and
   // removal events.
   DbusClientNotifier* dbus_client_notifier_;
-  // Indicates if adb port forwarding from Crostini to patchpanel's adb-proxy
-  // service should be enabled when a Termina VM starts.
-  bool adb_sideloading_enabled_;
+  // Indicates if ChromeOS booted with cros_debug=1 (developer mode or test
+  // image).
+  bool dev_mode_enabled_ = false;
+  // Indicates if ADB sideloading is enabled via BootLockbox.
+  bool adb_sideloading_enabled_ = false;
   // The current logical shill Device.
   std::optional<ShillClient::Device> default_logical_device_;
   // Mapping of VM IDs to TAP devices

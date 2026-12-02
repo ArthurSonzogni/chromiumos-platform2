@@ -101,17 +101,21 @@ CrostiniService::CrostiniService(const scoped_refptr<dbus::Bus>& bus,
                                  AddressManager* addr_mgr,
                                  Datapath* datapath,
                                  ForwardingService* forwarding_service,
-                                 DbusClientNotifier* dbus_client_notifier)
+                                 DbusClientNotifier* dbus_client_notifier,
+                                 System* system)
     : bus_(bus),
       addr_mgr_(addr_mgr),
       datapath_(datapath),
       forwarding_service_(forwarding_service),
-      dbus_client_notifier_(dbus_client_notifier),
-      adb_sideloading_enabled_(false) {
+      dbus_client_notifier_(dbus_client_notifier) {
   DCHECK(addr_mgr_);
   DCHECK(datapath_);
   DCHECK(forwarding_service_);
-  CheckAdbSideloadingStatus();
+  DCHECK(system);
+  dev_mode_enabled_ = system->IsDevModeEnabled();
+  if (!dev_mode_enabled_) {
+    CheckAdbSideloadingStatus(/*num_try=*/0);
+  }
 }
 
 CrostiniService::~CrostiniService() = default;
@@ -147,7 +151,7 @@ const CrostiniService::CrostiniDevice* CrostiniService::Start(
     forwarding_service_->StartBroadcastForwarding(*default_logical_device_,
                                                   dev->tap_device_ifname());
   }
-  if (adb_sideloading_enabled_) {
+  if (IsAdbForwardingEnabled()) {
     StartAdbPortForwarding(dev->tap_device_ifname());
   }
 
@@ -188,7 +192,7 @@ void CrostiniService::Stop(uint64_t vm_id) {
                                                  tap_ifname);
   }
   datapath_->StopRoutingDevice(tap_ifname, TrafficSourceFromVMType(vm_type));
-  if (adb_sideloading_enabled_) {
+  if (IsAdbForwardingEnabled()) {
     StopAdbPortForwarding(tap_ifname);
   }
   datapath_->RemoveInterface(tap_ifname);
@@ -300,8 +304,7 @@ void CrostiniService::StopAdbPortForwarding(std::string_view ifname) {
   datapath_->SetRouteLocalnet(ifname, false);
 }
 
-void CrostiniService::CheckAdbSideloadingStatus() {
-  static int num_try = 0;
+void CrostiniService::CheckAdbSideloadingStatus(int num_try) {
   if (num_try >= kAdbSideloadMaxTry) {
     LOG(WARNING) << __func__
                  << ": Failed getting feature enablement status after "
@@ -321,9 +324,8 @@ void CrostiniService::CheckAdbSideloadingStatus() {
     base::SingleThreadTaskRunner::GetCurrentDefault()->PostDelayedTask(
         FROM_HERE,
         base::BindOnce(&CrostiniService::CheckAdbSideloadingStatus,
-                       weak_factory_.GetWeakPtr()),
+                       weak_factory_.GetWeakPtr(), num_try + 1),
         kAdbSideloadUpdateDelay);
-    num_try++;
     return;
   }
 
