@@ -474,6 +474,7 @@ int main(int argc, char* argv[]) {
   DEFINE_bool(hermes_failure, false, "Report hermes failure");
   DEFINE_bool(guest_oom_event, false,
               "OOM event in Crostini (captured via stdin)");
+  DEFINE_string(vm_type, "", "VM type associated with a guest OOM event");
   DEFINE_bool(tethering_failure, false, "Report tethering failure");
   DEFINE_bool(browser_hang, false, "Report browser hang");
   DEFINE_bool(baguette, false,
@@ -790,6 +791,7 @@ int main(int argc, char* argv[]) {
       .arc_service_failure = FLAGS_arc_service_failure,
       .service_failure = FLAGS_service_failure,
       .guest_oom_event = FLAGS_guest_oom_event,
+      .vm_type = FLAGS_vm_type,
       .tethering_failure = FLAGS_tethering_failure,
       .browser_hang = FLAGS_browser_hang,
       .weight = FLAGS_weight};

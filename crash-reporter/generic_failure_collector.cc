@@ -76,7 +76,8 @@ CrashCollectionStatus GenericFailureCollector::CollectFull(
     const std::string& exec_name,
     const std::string& log_key_name,
     std::optional<int> weight,
-    bool use_log_conf_file) {
+    bool use_log_conf_file,
+    std::optional<std::string> vm_type) {
   LOG(INFO) << "Processing generic failure";
 
   std::string generic_failure;
@@ -99,6 +100,9 @@ CrashCollectionStatus GenericFailureCollector::CollectFull(
   FilePath meta_path = GetCrashPath(crash_directory, dump_basename, "meta");
   if (weight) {
     AddCrashMetaWeight(*weight);
+  }
+  if (vm_type && !vm_type->empty()) {
+    AddCrashMetaUploadData("vm_type", *vm_type);
   }
 
   AddCrashMetaData(kSignatureKey, failure_signature);
@@ -189,7 +193,7 @@ CollectorInfo GenericFailureCollector::GetHandlerInfo(
                   StringPrintf("%s-%s", kArcServiceFailure,
                                options.arc_service_failure.c_str()),
                   kArcServiceFailure, util::GetServiceFailureWeight(),
-                  /*use_log_conf_file=*/true),
+                  /*use_log_conf_file=*/true, /*vm_type=*/std::nullopt),
           },
           {
               .should_handle = !options.service_failure.empty(),
@@ -199,14 +203,14 @@ CollectorInfo GenericFailureCollector::GetHandlerInfo(
                   StringPrintf("%s-%s", kServiceFailure,
                                options.service_failure.c_str()),
                   kServiceFailure, util::GetServiceFailureWeight(),
-                  /*use_log_conf_file=*/true),
+                  /*use_log_conf_file=*/true, /*vm_type=*/std::nullopt),
           },
           {.should_handle = options.guest_oom_event,
            .should_check_appsync = true,
-           .cb = base::BindRepeating(&GenericFailureCollector::CollectFull,
-                                     generic_failure_collector, kGuestOomEvent,
-                                     "", util::GetOomEventWeight(),
-                                     /*use_log_conf_file=*/false)},
+           .cb = base::BindRepeating(
+               &GenericFailureCollector::CollectFull, generic_failure_collector,
+               kGuestOomEvent, "", util::GetOomEventWeight(),
+               /*use_log_conf_file=*/false, options.vm_type)},
           {
               .should_handle = options.recovery_failure,
               .cb = base::BindRepeating(

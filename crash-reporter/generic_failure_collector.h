@@ -55,10 +55,13 @@ class GenericFailureCollector : public CrashCollector {
   // log_key_name is a key used for the exec_name as passed to GetLogContents
   // if weight is not nullopt, the "weight" key is set to that value.
   // if use_collectors is false, log contents will be extracted from stdin.
-  CrashCollectionStatus CollectFull(const std::string& exec_name,
-                                    const std::string& log_key_name,
-                                    std::optional<int> weight,
-                                    bool use_log_conf_file);
+  // if vm_type is set and non-empty, "vm_type" upload data is set to it.
+  CrashCollectionStatus CollectFull(
+      const std::string& exec_name,
+      const std::string& log_key_name,
+      std::optional<int> weight,
+      bool use_log_conf_file,
+      std::optional<std::string> vm_type = std::nullopt);
 
   struct HandlerInfoOptions {
     bool suspend_failure = false;
@@ -71,6 +74,7 @@ class GenericFailureCollector : public CrashCollector {
     std::string arc_service_failure;
     std::string service_failure;
     bool guest_oom_event = false;
+    std::string vm_type;
     bool tethering_failure = false;
     bool browser_hang = false;
     int32_t weight;

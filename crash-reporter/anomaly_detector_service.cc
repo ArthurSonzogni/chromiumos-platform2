@@ -203,17 +203,17 @@ void Service::ProcessVmKernelLog(dbus::MethodCall* method_call,
     return;
   }
 
-  // We don't currently care about logs from non-termina VMs, so just ignore
-  // such calls.
-  if (request.vm_type() != vm_tools::VmKernelLogRequest::TERMINA) {
+  // Only process kernel logs from Termina and Baguette VMs.
+  if (request.vm_type() != vm_tools::VmKernelLogRequest::TERMINA &&
+      request.vm_type() != vm_tools::VmKernelLogRequest::BAGUETTE) {
     std::move(sender).Run(std::move(response));
     return;
   }
 
   for (const auto& message : request.records()) {
     termina_parser_->ParseLogEntryForBtrfs(request.cid(), message.content());
-    auto crash_report =
-        termina_parser_->ParseLogEntryForOom(request.cid(), message.content());
+    auto crash_report = termina_parser_->ParseLogEntryForOom(
+        request.cid(), request.vm_type(), message.content());
 
     if (crash_report) {
       RunCrashReporter(crash_report->flags, crash_report->text);

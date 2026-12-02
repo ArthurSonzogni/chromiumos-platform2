@@ -676,8 +676,10 @@ constexpr LazyRE2 crostini_oom_event = {
     R"(oom_score_adj:[[:digit:]]+)"};
 constexpr char kUMAOomEvent[] = "Crostini.OomEvent";
 
-MaybeCrashReport TerminaParser::ParseLogEntryForOom(int cid,
-                                                    const std::string& line) {
+MaybeCrashReport TerminaParser::ParseLogEntryForOom(
+    int cid,
+    vm_tools::VmKernelLogRequest::VmType vm_type,
+    const std::string& line) {
   if (!testonly_send_all_ &&
       base::RandGenerator(util::GetOomEventWeight()) != 0) {
     // We only want to report a limited number of oom events due to noise.
@@ -708,7 +710,14 @@ MaybeCrashReport TerminaParser::ParseLogEntryForOom(int cid,
   RE2::GlobalReplace(&app_name, "[^a-zA-Z0-9_-]", "_");
   std::string text = "guest-oom-event-" + app_name + "\n" + line + '\n';
 
-  return CrashReport(std::move(text), {"--guest_oom_event"});
+  std::vector<std::string> flags = {"--guest_oom_event"};
+  const std::string& vm_type_name =
+      vm_tools::VmKernelLogRequest::VmType_Name(vm_type);
+  if (!vm_type_name.empty()) {
+    flags.push_back("--vm_type=" + base::ToLowerASCII(vm_type_name));
+  }
+
+  return CrashReport(std::move(text), std::move(flags));
 }
 
 constexpr LazyRE2 cryptohome_mount_failure = {

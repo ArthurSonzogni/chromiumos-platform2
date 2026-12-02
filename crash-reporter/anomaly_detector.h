@@ -28,6 +28,7 @@
 #include <base/time/time.h>
 #include <dbus/bus.h>
 #include <metrics/metrics_library.h>
+#include <vm_protos/proto_bindings/vm_host.pb.h>
 
 namespace anomaly {
 
@@ -171,7 +172,10 @@ class TerminaParser {
                          std::unique_ptr<MetricsLibraryInterface> metrics_lib,
                          bool testonly_send_all);
   MaybeCrashReport ParseLogEntryForBtrfs(int cid, const std::string& line);
-  MaybeCrashReport ParseLogEntryForOom(int cid, const std::string& line);
+  MaybeCrashReport ParseLogEntryForOom(
+      int cid,
+      vm_tools::VmKernelLogRequest::VmType vm_type,
+      const std::string& line);
 
  private:
   scoped_refptr<dbus::Bus> dbus_;

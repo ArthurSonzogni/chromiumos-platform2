@@ -1370,13 +1370,56 @@ TEST(AnomalyDetectorTest, OomEvent) {
       "pgtables:28628kB "
       "oom_score_adj:0";
 
-  auto crash_report = parser.ParseLogEntryForOom(3, oom_log);
+  auto crash_report = parser.ParseLogEntryForOom(
+      3, vm_tools::VmKernelLogRequest::TERMINA, oom_log);
 
   EXPECT_THAT(crash_report->text,
               testing::HasSubstr("guest-oom-event-python_3_6"));
   EXPECT_THAT(crash_report->text, testing::HasSubstr(oom_log));
 
-  std::vector<std::string> expected_flags = {"--guest_oom_event"};
+  std::vector<std::string> expected_flags = {"--guest_oom_event",
+                                             "--vm_type=termina"};
+  EXPECT_EQ(crash_report->flags, expected_flags);
+}
+
+TEST(AnomalyDetectorTest, BaguetteOomEvent) {
+  dbus::Bus::Options options;
+  options.bus_type = dbus::Bus::SYSTEM;
+  scoped_refptr<dbus::MockBus> bus = new dbus::MockBus(std::move(options));
+
+  auto obj_path = dbus::ObjectPath(anomaly_detector::kAnomalyEventServicePath);
+  scoped_refptr<dbus::MockExportedObject> exported_object =
+      new dbus::MockExportedObject(bus.get(), obj_path);
+
+  EXPECT_CALL(*bus, GetExportedObject(Eq(obj_path)))
+      .WillOnce(Return(exported_object.get()));
+  EXPECT_CALL(
+      *exported_object,
+      SendSignal(SignalEq(anomaly_detector::kAnomalyEventServiceInterface,
+                          anomaly_detector::kAnomalyGuestOomEventSignalName)))
+      .Times(1);
+
+  auto metrics = std::make_unique<NiceMock<MetricsLibraryMock>>();
+  EXPECT_CALL(*metrics, SendCrosEventToUMA("Crostini.OomEvent"))
+      .WillOnce(Return(true));
+
+  TerminaParser parser(bus, std::move(metrics), /*testonly_send_all=*/true);
+
+  std::string oom_log =
+      "Out of memory: Killed process 293 (tail) total-vm:15633956kB, "
+      "anon-rss:14596640kB, file-rss:4kB, shmem-rss:0kB, UID:0 "
+      "pgtables:28628kB "
+      "oom_score_adj:0";
+
+  auto crash_report = parser.ParseLogEntryForOom(
+      4, vm_tools::VmKernelLogRequest::BAGUETTE, oom_log);
+  ASSERT_TRUE(crash_report.has_value());
+
+  EXPECT_THAT(crash_report->text, testing::HasSubstr("guest-oom-event-tail"));
+  EXPECT_THAT(crash_report->text, testing::HasSubstr(oom_log));
+
+  std::vector<std::string> expected_flags = {"--guest_oom_event",
+                                             "--vm_type=baguette"};
   EXPECT_EQ(crash_report->flags, expected_flags);
 }
 

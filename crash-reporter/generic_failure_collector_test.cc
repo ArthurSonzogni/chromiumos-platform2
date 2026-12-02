@@ -9,9 +9,11 @@
 #include <memory>
 #include <string>
 #include <utility>
+#include <variant>
 
 #include <base/files/file_util.h>
 #include <base/files/scoped_temp_dir.h>
+#include <base/functional/callback.h>
 #include <base/logging.h>
 #include <base/memory/ref_counted.h>
 #include <base/memory/scoped_refptr.h>
@@ -68,6 +70,11 @@ class GenericFailureCollectorTest : public ::testing::Test {
         test_util::GetTestDataPath(kLogConfigFileName,
                                    /*use_testdata=*/false)
             .value());
+  }
+
+  void SetFailureReportPath(GenericFailureCollector* collector,
+                            const std::string& path) {
+    collector->failure_report_path_ = path;
   }
 
  protected:
@@ -208,11 +215,78 @@ TEST_F(GenericFailureCollectorTest, CollectFullGuestOOM) {
   EXPECT_TRUE(contents.find("sig=guest-oom-event-0xdeadbeef") !=
               std::string::npos)
       << contents;
+  EXPECT_EQ(contents.find("upload_var_vm_type"), std::string::npos) << contents;
 
   EXPECT_TRUE(test_util::DirectoryHasFileWithPattern(
       test_failure_directory_, "guest_oom_event.*.log", &meta_path));
   ASSERT_TRUE(base::ReadFileToString(meta_path, &contents));
   EXPECT_TRUE(contents.find(log) != std::string::npos) << contents;
+}
+
+TEST_F(GenericFailureCollectorTest, GetHandlerInfoGuestOOMVmType) {
+  auto metrics_lib = base::MakeRefCounted<
+      base::RefCountedData<std::unique_ptr<MetricsLibraryInterface>>>(
+      std::make_unique<MetricsLibraryMock>());
+
+  auto run_handler =
+      [&](const GenericFailureCollector::HandlerInfoOptions& options,
+          const std::string& input, const std::string& meta_pattern) {
+        CollectorInfo info =
+            GenericFailureCollector::GetHandlerInfo(options, metrics_lib);
+        auto* collector =
+            static_cast<GenericFailureCollector*>(info.collector.get());
+        collector->Initialize(false);
+        SetFailureReportPath(collector, test_path_.value());
+        collector->set_crash_directory_for_test(test_failure_directory_);
+        collector->set_log_config_path(
+            test_util::GetTestDataPath(kLogConfigFileName,
+                                       /*use_testdata=*/false)
+                .value());
+
+        EXPECT_TRUE(test_util::CreateFile(test_path_, input));
+
+        bool ran_handler = false;
+        for (const InvocationInfo& handler : info.handlers) {
+          if (handler.should_handle) {
+            ran_handler = true;
+            EXPECT_EQ(
+                std::get<base::RepeatingCallback<CrashCollectionStatus()>>(
+                    handler.cb)
+                    .Run(),
+                CrashCollectionStatus::kSuccess);
+            break;
+          }
+        }
+        EXPECT_TRUE(ran_handler);
+
+        base::FilePath meta_path;
+        std::string contents;
+        EXPECT_TRUE(test_util::DirectoryHasFileWithPattern(
+            test_failure_directory_, meta_pattern, &meta_path));
+        EXPECT_TRUE(base::ReadFileToString(meta_path, &contents));
+        return contents;
+      };
+
+  std::string oom_contents =
+      run_handler({.guest_oom_event = true, .vm_type = "baguette"},
+                  "guest-oom-event-0xdeadbeef\n"
+                  "killed process 1234 (0xdeadbeef)\n",
+                  "guest_oom_event.*.meta");
+  EXPECT_TRUE(oom_contents.find("sig=guest-oom-event-0xdeadbeef\n") !=
+              std::string::npos)
+      << oom_contents;
+  EXPECT_TRUE(oom_contents.find("upload_var_vm_type=baguette\n") !=
+              std::string::npos)
+      << oom_contents;
+
+  std::string service_contents =
+      run_handler({.service_failure = "crash-crash",
+                   .guest_oom_event = true,
+                   .vm_type = "baguette"},
+                  "crash-crash main process (2563) terminated with status 2\n",
+                  "service_failure_crash_crash.*.meta");
+  EXPECT_EQ(service_contents.find("upload_var_vm_type"), std::string::npos)
+      << service_contents;
 }
 
 struct ComputeCrashSeverityTestParams {
