@@ -578,12 +578,6 @@ class Service final : public org::chromium::VmConciergeInterface,
   // Returns true iff the balloon timer should be running.
   bool BalloonTimerShouldRun();
 
-  // Starts an upstart job which will fstrim the user's filesystem if lvm is
-  // being used.
-  // TODO(b/288998343): remove when bug is fixed and interrupted discards are
-  // not lost.
-  void TrimUserFilesystem();
-
   // Helpers to handle (reject) requests which come in during shutdown.
   void RejectRequestDuringShutdown(
       std::unique_ptr<brillo::dbus_utils::DBusMethodResponseBase> response);

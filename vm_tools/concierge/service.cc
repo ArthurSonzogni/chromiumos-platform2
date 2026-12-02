@@ -1489,12 +1489,6 @@ StartVmResponse Service::StartVmInternal(StartVmRequest request,
 
   bool storage_ballooning = (classification == apps::VmType::BRUSCHETTA);
 
-  // TODO(b/288998343): remove when bug is fixed and interrupted discards are
-  // not lost.
-  if (storage_ballooning) {
-    TrimUserFilesystem();
-  }
-
   bool has_storage_disk = image_spec.storage.is_valid();
   // Check if an opened storage image was passed over D-BUS.
   if (has_storage_disk) {
@@ -4620,38 +4614,6 @@ bool Service::BalloonTimerShouldRun() {
   }
 
   return false;
-}
-
-// Sends a message to the Upstart DBUS service, which should be owned by
-// init/root, to run the trim_filesystem.conf script
-// (see platform2/vm_tools/init/trim_filesystem.conf). The script runs
-// fstrim on the user filesystem if lvm is being used.
-void Service::TrimUserFilesystem() {
-  dbus::ObjectProxy* startup_proxy = bus_->GetObjectProxy(
-      "com.ubuntu.Upstart",
-      dbus::ObjectPath("/com/ubuntu/Upstart/jobs/trim_5ffilesystem"));
-  if (!startup_proxy) {
-    LOG(ERROR) << "Unable to get dbus proxy for Upstart";
-    return;
-  }
-
-  dbus::MethodCall method_call("com.ubuntu.Upstart0_6.Job", "Start");
-  dbus::MessageWriter writer(&method_call);
-  writer.AppendArrayOfStrings({});
-  writer.AppendBool(true /* wait for response */);
-
-  startup_proxy->CallMethodWithErrorResponse(
-      &method_call, dbus::ObjectProxy::TIMEOUT_USE_DEFAULT,
-      base::BindOnce([](dbus::Response* response, dbus::ErrorResponse* error) {
-        if (response) {
-          LOG(INFO) << "trim_filesystem returned successfully";
-        } else {
-          std::string message;
-          dbus::MessageReader reader(error);
-          reader.PopString(&message);
-          LOG(ERROR) << "trim_filesystem failed: " << message;
-        }
-      }));
 }
 
 void Service::RejectRequestDuringShutdown(
