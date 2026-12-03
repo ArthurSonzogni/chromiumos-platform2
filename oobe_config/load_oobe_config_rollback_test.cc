@@ -175,47 +175,4 @@ TEST_F(LoadOobeConfigRollbackTest,
   EXPECT_EQ(value->FindBool("skipEnrollmentSuccessScreen"), true);
 }
 
-TEST_F(LoadOobeConfigRollbackTest,
-       EagerRestoreSurvivesRebootBeforeFirstConfigRequest) {
-  FakePreceedingDeviceMigration();
-  EnableRollbackMetricsReporting();
-
-  // Eagerly decrypt at daemon startup; no restore metric should be emitted yet.
-  ExpectOobeConfigRestoreMetricRecord(0);
-  ASSERT_TRUE(oobe_config_->EncryptedRollbackRestoreIfNeeded());
-  testing::Mock::VerifyAndClearExpectations(recorder_);
-
-  // Simulate an unexpected reboot before Chrome requests OOBE config, wiping
-  // volatile pstore/ramoops key material.
-  DeletePstoreData();
-
-  // When Chrome later requests OOBE config, persisted decrypted data in
-  // encrypted stateful is used and the success metric is recorded once.
-  ExpectOobeConfigRestoreMetricRecord(1);
-  std::string config;
-  ASSERT_TRUE(load_config_->GetOobeConfigJson(&config));
-
-  std::optional<base::DictValue> value =
-      base::JSONReader::ReadDict(config, base::JSON_PARSE_RFC);
-  ASSERT_TRUE(value.has_value());
-  EXPECT_EQ(value->FindBool("welcomeNext"), true);
-}
-
-TEST_F(LoadOobeConfigRollbackTest,
-       EagerRestoreFailureStillRecordsMetricWhenRequested) {
-  FakePreceedingRollback();
-  EnableRollbackMetricsReporting();
-  DeletePstoreData();
-
-  // Eager startup decryption fails silently (metric is deferred until Chrome
-  // requests OOBE config).
-  ExpectOobeConfigRestoreMetricRecord(0);
-  EXPECT_FALSE(oobe_config_->EncryptedRollbackRestoreIfNeeded());
-  testing::Mock::VerifyAndClearExpectations(recorder_);
-
-  ExpectOobeConfigRestoreMetricRecord(1);
-  std::string config;
-  EXPECT_FALSE(load_config_->GetOobeConfigJson(&config));
-}
-
 }  // namespace oobe_config

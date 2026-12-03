@@ -110,19 +110,7 @@ bool OobeConfig::EncryptedRollbackSave(bool run_tpm_encryption) const {
   return true;
 }
 
-// static
-bool OobeConfig::ShouldRestoreRollbackData(const FileHandler& file_handler) {
-  return (file_handler.HasOpensslEncryptedRollbackData() ||
-          file_handler.HasTpmEncryptedRollbackData()) &&
-         !file_handler.HasDecryptedRollbackData();
-}
-
 bool OobeConfig::EncryptedRollbackRestore() const {
-  if (!file_handler_.HasRestorePath()) {
-    LOG(ERROR) << "Restore path does not exist.";
-    return false;
-  }
-
   std::optional<brillo::SecureBlob> decrypted_data;
 
   if (TpmRollbackSpaceReady()) {
@@ -146,14 +134,6 @@ bool OobeConfig::EncryptedRollbackRestore() const {
   }
 
   return true;
-}
-
-bool OobeConfig::EncryptedRollbackRestoreIfNeeded() const {
-  if (!ShouldRestoreRollbackData(file_handler_)) {
-    return true;
-  }
-  LOG(INFO) << "Eagerly decrypting rollback data.";
-  return EncryptedRollbackRestore();
 }
 
 bool OobeConfig::TpmRollbackSpaceReady() const {

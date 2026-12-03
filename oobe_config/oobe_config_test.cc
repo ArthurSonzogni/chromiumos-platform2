@@ -290,27 +290,4 @@ TEST_F(OobeConfigTest, DeviceMigrationSaveTriggerFlagPreservedCorrectly) {
   ASSERT_TRUE(rollback_data.is_device_migration());
 }
 
-TEST_F(OobeConfigTest, EncryptedRollbackRestoreIfNeededNoOpWithoutData) {
-  EXPECT_FALSE(OobeConfig::ShouldRestoreRollbackData(file_handler_));
-  EXPECT_TRUE(oobe_config_->EncryptedRollbackRestoreIfNeeded());
-  EXPECT_FALSE(file_handler_.HasDecryptedRollbackData());
-}
-
-TEST_F(OobeConfigTest,
-       EncryptedRollbackRestoreIfNeededSkipsWhenAlreadyDecrypted) {
-  ASSERT_TRUE(
-      oobe_config_->EncryptedRollbackSave(/*run_tpm_encryption=*/false));
-  SimulatePowerwash();
-
-  EXPECT_TRUE(OobeConfig::ShouldRestoreRollbackData(file_handler_));
-  ASSERT_TRUE(oobe_config_->EncryptedRollbackRestoreIfNeeded());
-  EXPECT_TRUE(file_handler_.HasDecryptedRollbackData());
-  EXPECT_FALSE(OobeConfig::ShouldRestoreRollbackData(file_handler_));
-
-  // Even after pstore is wiped on a subsequent reboot, calling
-  // EncryptedRollbackRestoreIfNeeded() is a safe no-op.
-  ASSERT_TRUE(file_handler_.RemoveRamoopsData());
-  EXPECT_TRUE(oobe_config_->EncryptedRollbackRestoreIfNeeded());
-}
-
 }  // namespace oobe_config
