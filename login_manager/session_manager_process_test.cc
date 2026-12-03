@@ -766,7 +766,7 @@ constexpr pid_t kOtherPid = 5678;
 }  // namespace
 
 TEST_F(SessionManagerProcessTest, FilterMessage_StartSessionNoSender) {
-  InitManager(kTestBrowserPid);
+  InitManager();
   ScopedTestDBusConnection conn;
   DBusMessage* msg = CreateSessionManagerMethodCall("StartSession", nullptr);
   EXPECT_EQ(DBUS_HANDLER_RESULT_HANDLED,
@@ -819,30 +819,8 @@ class SessionManagerProcessStartSessionTest
   }
 };
 
-TEST_P(SessionManagerProcessStartSessionTest, WithoutTestBrowserPid) {
-  // TODO(b/537017672): Remove this test once the check is enforced regardless
-  // of --test-browser-pid.
-  InitManager();
-  StartBrowserAndConnectSender();
-  int lookup_count = 0;
-  manager_->test_api().set_get_sender_uid_callback(base::BindLambdaForTesting(
-      [&lookup_count](DBusConnection*, const char*) -> std::optional<uid_t> {
-        ++lookup_count;
-        return 1000;  // chronos.
-      }));
-  manager_->test_api().set_get_sender_pid_callback(base::BindLambdaForTesting(
-      [&lookup_count](DBusConnection*, const char*) -> std::optional<pid_t> {
-        ++lookup_count;
-        return kOtherPid;
-      }));
-
-  // The check is not enabled without --test-browser-pid.
-  EXPECT_EQ(DBUS_HANDLER_RESULT_NOT_YET_HANDLED, FilterStartSession());
-  EXPECT_EQ(0, lookup_count);
-}
-
 TEST_P(SessionManagerProcessStartSessionTest, FromRoot) {
-  InitManager(kTestBrowserPid);
+  InitManager();
   // Root's connection is established before browser spawn, so the browser
   // check would fail. Root should be allowed anyway.
   base::TimeTicks now = base::TimeTicks::Now();
@@ -855,7 +833,7 @@ TEST_P(SessionManagerProcessStartSessionTest, FromRoot) {
 }
 
 TEST_P(SessionManagerProcessStartSessionTest, FromBrowser) {
-  InitManager(kTestBrowserPid);
+  InitManager();
   StartBrowserAndConnectSender();
   SetSenderUid(1000);  // chronos.
   SetSenderPid(kFakePid);
@@ -886,7 +864,7 @@ TEST_P(SessionManagerProcessStartSessionTest,
 }
 
 TEST_P(SessionManagerProcessStartSessionTest, FromNonBrowserNonRoot) {
-  InitManager(kTestBrowserPid);
+  InitManager();
   StartBrowserAndConnectSender();
   SetSenderUid(1000);  // chronos.
   SetSenderPid(kOtherPid);
@@ -895,7 +873,7 @@ TEST_P(SessionManagerProcessStartSessionTest, FromNonBrowserNonRoot) {
 }
 
 TEST_P(SessionManagerProcessStartSessionTest, UidLookupFailure) {
-  InitManager(kTestBrowserPid);
+  InitManager();
   StartBrowserAndConnectSender();
   SetSenderUid(std::nullopt);
   SetSenderPid(kOtherPid);
@@ -905,7 +883,7 @@ TEST_P(SessionManagerProcessStartSessionTest, UidLookupFailure) {
 }
 
 TEST_P(SessionManagerProcessStartSessionTest, PidLookupFailure) {
-  InitManager(kTestBrowserPid);
+  InitManager();
   StartBrowserAndConnectSender();
   SetSenderUid(1000);  // chronos.
   SetSenderPid(std::nullopt);

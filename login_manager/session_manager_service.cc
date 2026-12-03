@@ -684,17 +684,9 @@ DBusHandlerResult SessionManagerService::FilterMessage(DBusConnection* conn,
   }
 
   const auto method_name = GetMethodName(message);
-  CallerPolicy caller_policy = method_name.has_value()
-                                   ? GetCallerPolicy(method_name.value())
-                                   : CallerPolicy::kAny;
-  if (caller_policy == CallerPolicy::kBrowserOrRoot &&
-      !service->test_browser_pid_.has_value()) {
-    // TODO(b/537017672): Enforce the check regardless of --test-browser-pid,
-    // once Crosier is updated to pass the flag. Until then, the check is
-    // enabled only when the flag is given, so that Crosier, where the process
-    // acting as the browser is not spawned by session_manager, keeps working.
-    caller_policy = CallerPolicy::kAny;
-  }
+  const CallerPolicy caller_policy = method_name.has_value()
+                                         ? GetCallerPolicy(method_name.value())
+                                         : CallerPolicy::kAny;
   if (caller_policy != CallerPolicy::kAny) {
     const char* raw_sender = ::dbus_message_get_sender(message);
     if (!raw_sender) {
