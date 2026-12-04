@@ -27,6 +27,24 @@ class OobeConfig {
 
   ~OobeConfig();
 
+  // Checks if encrypted rollback data exists and has not yet been decrypted to
+  // the restore directory in encrypted stateful.
+  static bool ShouldRestoreRollbackData(
+      const FileHandler& file_handler = FileHandler());
+
+  // Checks if OpenSSL-encrypted rollback data should be eagerly decrypted at
+  // daemon startup. Only OpenSSL rollback data depends on volatile
+  // pstore/ramoops keys; TPM-encrypted rollback data uses non-volatile TPM
+  // NVRAM space and is left for the D-Bus restore path.
+  static bool ShouldEagerlyRestoreOpensslRollbackData(
+      const FileHandler& file_handler = FileHandler());
+
+  // Eagerly decrypts preserved OpenSSL rollback data to encrypted stateful if
+  // needed, without touching TPM rollback space. Returns true if no eager
+  // restore is needed or if decryption and atomic write succeed.
+  static bool EagerlyRestoreOpensslRollbackDataIfNeeded(
+      const FileHandler& file_handler = FileHandler());
+
   // Saves the rollback data into an encrypted file. Returns true on success.
   bool EncryptedRollbackSave(bool run_tpm_encryption = false) const;
 

@@ -31,6 +31,32 @@ void ResetRollbackSpace(const hwsec::OobeConfigFrontend* hwsec_oobe_config) {
     // TODO(b/262235959): Report failure to reset rollback space.
   }
 }
+
+std::optional<brillo::SecureBlob> RestoreOpensslRollbackData(
+    const FileHandler& file_handler) {
+  LOG(INFO) << "Attempting decryption using OpenSSL.";
+
+  std::optional<std::string> key = LoadFromPstore(file_handler);
+  if (!key.has_value()) {
+    LOG(ERROR) << "Failed to load key from pstore.";
+    return std::nullopt;
+  }
+
+  std::string encrypted_data;
+  if (!file_handler.ReadOpensslEncryptedRollbackData(&encrypted_data)) {
+    return std::nullopt;
+  }
+
+  std::optional<brillo::SecureBlob> decrypted_data = Decrypt(
+      {brillo::BlobFromString(encrypted_data), brillo::SecureBlob(*key)});
+  if (!decrypted_data.has_value()) {
+    LOG(ERROR) << "Could not decrypt OpenSSL-encrypted rollback data.";
+    return std::nullopt;
+  }
+
+  LOG(INFO) << "Successfully decrypted data with OpenSSL.";
+  return decrypted_data;
+}
 }  // namespace
 
 OobeConfig::OobeConfig(const hwsec::OobeConfigFrontend* hwsec_oobe_config,
@@ -110,7 +136,48 @@ bool OobeConfig::EncryptedRollbackSave(bool run_tpm_encryption) const {
   return true;
 }
 
+// static
+bool OobeConfig::ShouldRestoreRollbackData(const FileHandler& file_handler) {
+  return (file_handler.HasOpensslEncryptedRollbackData() ||
+          file_handler.HasTpmEncryptedRollbackData()) &&
+         !file_handler.HasDecryptedRollbackData();
+}
+
+// static
+bool OobeConfig::ShouldEagerlyRestoreOpensslRollbackData(
+    const FileHandler& file_handler) {
+  return file_handler.HasOpensslEncryptedRollbackData() &&
+         !file_handler.HasTpmEncryptedRollbackData() &&
+         !file_handler.HasDecryptedRollbackData();
+}
+
+// static
+bool OobeConfig::EagerlyRestoreOpensslRollbackDataIfNeeded(
+    const FileHandler& file_handler) {
+  if (!ShouldEagerlyRestoreOpensslRollbackData(file_handler)) {
+    return true;
+  }
+  if (!file_handler.HasRestorePath()) {
+    LOG(ERROR) << "Restore path does not exist.";
+    return false;
+  }
+
+  LOG(INFO) << "Eagerly decrypting OpenSSL rollback data.";
+  std::optional<brillo::SecureBlob> decrypted_data =
+      RestoreOpensslRollbackData(file_handler);
+  if (!decrypted_data.has_value()) {
+    return false;
+  }
+
+  return file_handler.WriteDecryptedRollbackData(decrypted_data->to_string());
+}
+
 bool OobeConfig::EncryptedRollbackRestore() const {
+  if (!file_handler_.HasRestorePath()) {
+    LOG(ERROR) << "Restore path does not exist.";
+    return false;
+  }
+
   std::optional<brillo::SecureBlob> decrypted_data;
 
   if (TpmRollbackSpaceReady()) {
@@ -249,28 +316,7 @@ std::optional<brillo::SecureBlob> OobeConfig::TpmEncryptedRollbackRestore()
 
 std::optional<brillo::SecureBlob> OobeConfig::OpensslEncryptedRollbackRestore()
     const {
-  LOG(INFO) << "Attempting decryption using OpenSSL.";
-
-  std::optional<std::string> key = LoadFromPstore(file_handler_);
-  if (!key.has_value()) {
-    LOG(ERROR) << "Failed to load key from pstore.";
-    return std::nullopt;
-  }
-
-  std::string encrypted_data;
-  if (!file_handler_.ReadOpensslEncryptedRollbackData(&encrypted_data)) {
-    return std::nullopt;
-  }
-
-  std::optional<brillo::SecureBlob> decrypted_data = Decrypt(
-      {brillo::BlobFromString(encrypted_data), brillo::SecureBlob(*key)});
-  if (!decrypted_data.has_value()) {
-    LOG(ERROR) << "Could not decrypt OpenSSL-encrypted rollback data.";
-    return std::nullopt;
-  }
-
-  LOG(INFO) << "Successfully decrypted data with OpenSSL.";
-  return decrypted_data;
+  return RestoreOpensslRollbackData(file_handler_);
 }
 
 }  // namespace oobe_config

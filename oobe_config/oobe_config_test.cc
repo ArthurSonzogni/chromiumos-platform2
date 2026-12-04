@@ -290,4 +290,52 @@ TEST_F(OobeConfigTest, DeviceMigrationSaveTriggerFlagPreservedCorrectly) {
   ASSERT_TRUE(rollback_data.is_device_migration());
 }
 
+TEST_F(OobeConfigTest, EagerRestoreOpensslNoOpWithoutData) {
+  EXPECT_FALSE(
+      OobeConfig::ShouldEagerlyRestoreOpensslRollbackData(file_handler_));
+  EXPECT_TRUE(
+      OobeConfig::EagerlyRestoreOpensslRollbackDataIfNeeded(file_handler_));
+  EXPECT_FALSE(file_handler_.HasDecryptedRollbackData());
+}
+
+TEST_F(OobeConfigTest, EagerRestoreOpensslSkipsWhenAlreadyDecrypted) {
+  ASSERT_TRUE(
+      oobe_config_->EncryptedRollbackSave(/*run_tpm_encryption=*/false));
+  SimulatePowerwash();
+
+  EXPECT_TRUE(
+      OobeConfig::ShouldEagerlyRestoreOpensslRollbackData(file_handler_));
+  ASSERT_TRUE(
+      OobeConfig::EagerlyRestoreOpensslRollbackDataIfNeeded(file_handler_));
+  EXPECT_TRUE(file_handler_.HasDecryptedRollbackData());
+  EXPECT_FALSE(
+      OobeConfig::ShouldEagerlyRestoreOpensslRollbackData(file_handler_));
+
+  // Even after pstore is wiped on a subsequent reboot, calling
+  // EagerlyRestoreOpensslRollbackDataIfNeeded() is a safe no-op.
+  ASSERT_TRUE(file_handler_.RemoveRamoopsData());
+  EXPECT_TRUE(
+      OobeConfig::EagerlyRestoreOpensslRollbackDataIfNeeded(file_handler_));
+}
+
+#if USE_TPM2
+TEST_F(OobeConfigTest, EagerRestoreSkipsWhenTpmDataExistsAndPreservesTpmSpace) {
+  CreateRollbackSpace();
+  ASSERT_TRUE(oobe_config_->EncryptedRollbackSave(/*run_tpm_encryption=*/true));
+  SimulatePowerwash(/*preserve_openssl=*/true, /*preserve_tpm=*/true);
+
+  EXPECT_FALSE(
+      OobeConfig::ShouldEagerlyRestoreOpensslRollbackData(file_handler_));
+  EXPECT_TRUE(
+      OobeConfig::EagerlyRestoreOpensslRollbackDataIfNeeded(file_handler_));
+  EXPECT_FALSE(file_handler_.HasDecryptedRollbackData());
+
+  // Remove the OpenSSL fallback file (matching rollback.SmokeEncryption) and
+  // confirm the non-volatile TPM rollback space was not consumed at startup.
+  ASSERT_TRUE(file_handler_.RemoveOpensslEncryptedRollbackData());
+  ASSERT_TRUE(oobe_config_->EncryptedRollbackRestore());
+  EXPECT_TRUE(file_handler_.HasDecryptedRollbackData());
+}
+#endif  // USE_TPM2
+
 }  // namespace oobe_config

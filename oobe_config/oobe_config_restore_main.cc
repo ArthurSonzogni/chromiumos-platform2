@@ -78,5 +78,9 @@ int main(int argc, char* argv[]) {
     LOG(ERROR) << "Failed to move Flex OOBE config to the encrypted stateful "
                   "partition";
   }
+  if (!oobe_config::OobeConfig::EagerlyRestoreOpensslRollbackDataIfNeeded()) {
+    LOG(ERROR) << "Failed to eagerly decrypt OpenSSL rollback data to the "
+                  "encrypted stateful partition";
+  }
   return oobe_config::RunDaemon();
 }

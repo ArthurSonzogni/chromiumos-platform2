@@ -26,6 +26,7 @@ exit_group: 1
 faccessat: 1
 fchmod: 1
 fcntl: 1
+fdatasync: 1
 flock: 1
 fstat: 1
 fstatfs: 1
@@ -71,6 +72,7 @@ prlimit64: 1
 process_vm_readv: 1
 read: 1
 recvmsg: 1
+renameat: 1
 restart_syscall: 1
 rt_sigaction: 1
 rt_sigprocmask: 1
@@ -92,5 +94,6 @@ sysinfo: 1
 tgkill: 1
 umask: 1
 uname: 1
+unlinkat: 1
 wait4: 1
 write: 1
