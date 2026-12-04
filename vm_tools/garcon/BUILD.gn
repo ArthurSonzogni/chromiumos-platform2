@@ -48,6 +48,18 @@ if (use.test) {
     ]
   }
 
+  executable("garcon_file_chooser_dbus_service_test") {
+    sources = [ "file_chooser_dbus_service_test.cc" ]
+    configs += [
+      "//common-mk:test",
+      "//vm_tools/guest:target_defaults",
+    ]
+    deps = [
+      ":libgarcon",
+      "//common-mk/testrunner:testrunner",
+    ]
+  }
+
   executable("garcon_icon_index_file_test") {
     sources = [ "icon_index_file_test.cc" ]
     configs += [

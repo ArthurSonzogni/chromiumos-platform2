@@ -12,6 +12,8 @@
 #include <base/functional/bind.h>
 #include <base/logging.h>
 #include <base/memory/ptr_util.h>
+#include <dbus/dbus-protocol.h>
+#include <dbus/object_path.h>
 
 #include "vm_tools/garcon/host_notifier.h"
 
@@ -20,6 +22,11 @@ namespace {
 const char kPortalServiceName[] = "org.freedesktop.impl.portal.desktop.cros";
 const char kPortalInterfaceName[] = "org.freedesktop.impl.portal.FileChooser";
 const char kPortalServicePath[] = "/org/freedesktop/portal/desktop";
+
+constexpr char kFileChooserRequestSignature[] = "osssa{sv}";
+constexpr char kSelectFileTypeOpenFile[] = "open-file";
+constexpr char kSelectFileTypeOpenMultiFile[] = "open-multi-file";
+constexpr char kSelectFileTypeSaveAsFile[] = "saveas-file";
 
 void HandleSynchronousDBusMethodCall(
     base::RepeatingCallback<std::unique_ptr<dbus::Response>(dbus::MethodCall*)>
@@ -40,19 +47,29 @@ namespace vm_tools {
 namespace garcon {
 
 FileChooserDBusService::FileChooserDBusService(
-    vm_tools::garcon::HostNotifier* host_notifier)
-    : host_notifier_(host_notifier) {}
+    SelectFileCallback select_file_callback)
+    : select_file_callback_(std::move(select_file_callback)) {}
 
 // static
 std::unique_ptr<FileChooserDBusService> FileChooserDBusService::Create(
     vm_tools::garcon::HostNotifier* host_notifier) {
-  auto service = base::WrapUnique(new FileChooserDBusService(host_notifier));
+  auto service =
+      base::WrapUnique(new FileChooserDBusService(base::BindRepeating(
+          &HostNotifier::SelectFile, base::Unretained(host_notifier))));
 
   if (!service->Init()) {
     return nullptr;
   }
 
   return service;
+}
+
+// static
+std::unique_ptr<FileChooserDBusService>
+FileChooserDBusService::CreateForTesting(
+    SelectFileCallback select_file_callback) {
+  return base::WrapUnique(
+      new FileChooserDBusService(std::move(select_file_callback)));
 }
 
 bool FileChooserDBusService::Init() {
@@ -110,30 +127,74 @@ bool FileChooserDBusService::RegisterMethods() {
 
 std::unique_ptr<dbus::Response> FileChooserDBusService::OpenFile(
     dbus::MethodCall* method_call) {
-  return SelectFile(method_call, "open-file");
+  return SelectFile(method_call, kSelectFileTypeOpenFile);
 }
 
 std::unique_ptr<dbus::Response> FileChooserDBusService::SaveFile(
     dbus::MethodCall* method_call) {
-  return SelectFile(method_call, "saveas-file");
+  return SelectFile(method_call, kSelectFileTypeSaveAsFile);
 }
 
 std::unique_ptr<dbus::Response> FileChooserDBusService::SaveFiles(
     dbus::MethodCall* method_call) {
-  return SelectFile(method_call, "saveas-file");
+  return SelectFile(method_call, kSelectFileTypeSaveAsFile);
 }
 
 std::unique_ptr<dbus::Response> FileChooserDBusService::SelectFile(
     dbus::MethodCall* method_call, const std::string& type) {
+  if (method_call->GetSignature() != kFileChooserRequestSignature) {
+    LOG(ERROR) << "Unexpected FileChooser D-Bus signature: "
+               << method_call->GetSignature();
+    return dbus::ErrorResponse::FromMethodCall(
+        method_call, DBUS_ERROR_INVALID_ARGS, "Invalid FileChooser arguments");
+  }
+
   dbus::MessageReader reader(method_call);
+  dbus::ObjectPath handle;
   std::string app_id;
-  reader.PopString(&app_id);
-  std::string reason;
-  reader.PopString(&reason);
   std::string parent_window;
-  reader.PopString(&parent_window);
   std::string title;
-  reader.PopString(&title);
+  dbus::MessageReader options_reader(nullptr);
+  if (!reader.PopObjectPath(&handle) || !reader.PopString(&app_id) ||
+      !reader.PopString(&parent_window) || !reader.PopString(&title) ||
+      !reader.PopArray(&options_reader) || reader.HasMoreData()) {
+    LOG(ERROR) << "Failed to parse FileChooser D-Bus request arguments";
+    return dbus::ErrorResponse::FromMethodCall(
+        method_call, DBUS_ERROR_INVALID_ARGS, "Invalid FileChooser arguments");
+  }
+
+  bool multiple = false;
+  bool directory = false;
+  while (options_reader.HasMoreData()) {
+    dbus::MessageReader dict_entry_reader(nullptr);
+    if (!options_reader.PopDictEntry(&dict_entry_reader)) {
+      LOG(ERROR) << "Failed to parse FileChooser options entry";
+      return dbus::ErrorResponse::FromMethodCall(
+          method_call, DBUS_ERROR_INVALID_ARGS, "Invalid FileChooser options");
+    }
+    std::string key;
+    if (!dict_entry_reader.PopString(&key)) {
+      LOG(ERROR) << "Failed to parse FileChooser option key";
+      return dbus::ErrorResponse::FromMethodCall(
+          method_call, DBUS_ERROR_INVALID_ARGS, "Invalid FileChooser options");
+    }
+    if (key == "multiple") {
+      bool value = false;
+      if (dict_entry_reader.PopVariantOfBool(&value)) {
+        multiple = value;
+      }
+    } else if (key == "directory") {
+      bool value = false;
+      if (dict_entry_reader.PopVariantOfBool(&value)) {
+        directory = value;
+      }
+    }
+  }
+
+  const std::string effective_type =
+      (type == kSelectFileTypeOpenFile && multiple && !directory)
+          ? kSelectFileTypeOpenMultiFile
+          : type;
 
   std::string default_path;
   std::string allowed_extensions;
@@ -143,8 +204,8 @@ std::unique_ptr<dbus::Response> FileChooserDBusService::SelectFile(
       dbus::Response::FromMethodCall(method_call));
   dbus::MessageWriter writer(dbus_response.get());
 
-  if (!host_notifier_->SelectFile(type, title, default_path, allowed_extensions,
-                                  &files)) {
+  if (!select_file_callback_.Run(effective_type, title, default_path,
+                                 allowed_extensions, &files)) {
     writer.AppendUint32(1);  // error
     return dbus_response;
   }

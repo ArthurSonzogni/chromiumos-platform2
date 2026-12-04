@@ -7,7 +7,9 @@
 
 #include <memory>
 #include <string>
+#include <vector>
 
+#include <base/functional/callback.h>
 #include <dbus/bus.h>
 #include <dbus/exported_object.h>
 #include <dbus/message.h>
@@ -19,14 +21,26 @@ namespace garcon {
 
 class FileChooserDBusService {
  public:
+  using SelectFileCallback =
+      base::RepeatingCallback<bool(const std::string& type,
+                                   const std::string& title,
+                                   const std::string& default_path,
+                                   const std::string& allowed_extensions,
+                                   std::vector<std::string>* files)>;
+
   ~FileChooserDBusService() = default;
 
+  // |host_notifier| must outlive the returned FileChooserDBusService.
   static std::unique_ptr<FileChooserDBusService> Create(
       vm_tools::garcon::HostNotifier* host_notifier);
 
+  static std::unique_ptr<FileChooserDBusService> CreateForTesting(
+      SelectFileCallback select_file_callback);
+
  private:
-  explicit FileChooserDBusService(
-      vm_tools::garcon::HostNotifier* host_notifier);
+  friend class FileChooserDBusServiceTest;
+
+  explicit FileChooserDBusService(SelectFileCallback select_file_callback);
   FileChooserDBusService(const FileChooserDBusService&) = delete;
   FileChooserDBusService& operator=(const FileChooserDBusService&) = delete;
 
@@ -41,7 +55,7 @@ class FileChooserDBusService {
 
   scoped_refptr<dbus::Bus> bus_;
   dbus::ExportedObject* exported_object_ = nullptr;  // Owned by |bus_|.
-  vm_tools::garcon::HostNotifier* host_notifier_ = nullptr;
+  SelectFileCallback select_file_callback_;
 };
 
 }  // namespace garcon

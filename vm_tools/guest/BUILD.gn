@@ -26,6 +26,7 @@ group("guest") {
   if (use.test) {
     deps += [
       "//vm_tools/garcon:garcon_desktop_file_test",
+      "//vm_tools/garcon:garcon_file_chooser_dbus_service_test",
       "//vm_tools/garcon:garcon_icon_finder_test",
       "//vm_tools/garcon:garcon_icon_index_file_test",
       "//vm_tools/garcon:garcon_mime_types_parser_test",
