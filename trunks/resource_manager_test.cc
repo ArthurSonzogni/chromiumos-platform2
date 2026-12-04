@@ -1466,8 +1466,8 @@ TEST_F(ResourceManagerTest, SuspendBlocksCommands) {
   EXPECT_TRUE(CommandReturnsSuccess(input_handles.command));
   EXPECT_TRUE(CommandReturnsSuccess(all_handles.command));
 
-  // After Suspend, once the max suspend duration is over, it auto-resumes
-  // and and lets all commands through.
+  // After Suspend, once the max suspend duration is over, it lets all
+  // commands through, and saves the objects that they load.
   testing::Mock::VerifyAndClearExpectations(&tpm_);
   EXPECT_CALL(tpm_, ContextSaveSync(_, _, _, _))
       .WillRepeatedly(Return(TPM_RC_SUCCESS));
@@ -1487,6 +1487,47 @@ TEST_F(ResourceManagerTest, SuspendBlocksCommands) {
   EXPECT_TRUE(CommandReturnsSuccess(output_handles.command));
   EXPECT_TRUE(CommandReturnsSuccess(input_handles.command));
   EXPECT_TRUE(CommandReturnsSuccess(all_handles.command));
+}
+
+TEST_F(ResourceManagerTest, SuspendOverdueSavesObjectsAfterEachCommand) {
+  // The max suspend duration is over, but there was no Resume: the kernel can
+  // still suspend at any time (e.g. at the end of a dark resume).
+  resource_manager_.set_max_suspend_duration(base::TimeDelta());
+  resource_manager_.Suspend();
+  usleep(1);
+
+  // A command that loads an object is let through. The object is saved and
+  // flushed right after it.
+  TPM_HANDLE tpm_handle = kArbitraryObjectHandle;
+  EXPECT_CALL(tpm_, ContextSaveSync(tpm_handle, _, _, _))
+      .WillOnce(Return(TPM_RC_SUCCESS));
+  EXPECT_CALL(tpm_, FlushContextSync(tpm_handle, _))
+      .WillOnce(Return(TPM_RC_SUCCESS));
+  TPM_HANDLE virtual_handle = LoadHandle(tpm_handle);
+  testing::Mock::VerifyAndClearExpectations(&tpm_);
+
+  // Using the object loads it, and it is flushed again after the command. Its
+  // context is already saved.
+  std::string command = CreateCommand(TPM_CC_Sign, {virtual_handle},
+                                      kNoAuthorization, kNoParameters);
+  std::string expected_command =
+      CreateCommand(TPM_CC_Sign, {tpm_handle}, kNoAuthorization, kNoParameters);
+  std::string response = CreateResponse(TPM_RC_SUCCESS, kNoHandles,
+                                        kNoAuthorization, kNoParameters);
+  EXPECT_CALL(tpm_, ContextLoadSync(_, _, _)).WillOnce(Return(TPM_RC_SUCCESS));
+  EXPECT_CALL(tpm_, FlushContextSync(tpm_handle, _))
+      .WillOnce(Return(TPM_RC_SUCCESS));
+  EXPECT_CALL(transceiver_, SendCommandAndWait(expected_command))
+      .WillOnce(Return(response));
+  EXPECT_EQ(response, resource_manager_.SendCommandAndWait(command));
+  testing::Mock::VerifyAndClearExpectations(&tpm_);
+
+  // After Resume, objects stay loaded.
+  resource_manager_.Resume();
+  EXPECT_CALL(tpm_, ContextLoadSync(_, _, _)).WillOnce(Return(TPM_RC_SUCCESS));
+  EXPECT_CALL(transceiver_, SendCommandAndWait(expected_command))
+      .WillOnce(Return(response));
+  EXPECT_EQ(response, resource_manager_.SendCommandAndWait(command));
 }
 
 TEST_F(ResourceManagerTest, ResponseErrorPropogatedNoHandles) {

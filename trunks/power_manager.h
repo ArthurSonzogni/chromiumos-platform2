@@ -72,7 +72,9 @@ class PowerManager {
   // Called when SuspendDone signal is received.
   // |serialized_proto| contains the serialized signal payload.
   void OnResume(const std::vector<uint8_t>& serialized_proto);
-  // Called when *SuspendImminent signal is received.
+  // Called when SuspendImminent or DarkSuspendImminent signal is received.
+  // Note that DarkSuspendImminent is emitted at the start of a dark resume,
+  // not right before the suspend that ends it.
   // |serialized_proto| contains the serialized signal payload.
   void OnSuspend(const std::vector<uint8_t>& serialized_proto);
 

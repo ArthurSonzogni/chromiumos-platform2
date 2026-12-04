@@ -65,11 +65,25 @@ class ResourceManager : public CommandTransceiver {
   std::string SendCommandWithSenderAndWait(const std::string& command,
                                            uint64_t sender) override;
 
-  // Handle suspending the system to memory, when there is a change that
-  // TPM will be reset while suspended.
+  // Handles a request to suspend the system to memory, when there is a chance
+  // that the TPM will be reset while suspended: saves and flushes all loaded
+  // objects, and blocks commands with handles for the maximum suspend
+  // duration.
+  //
+  // The suspend request stays in progress until Resume(). In that time the
+  // kernel can suspend the system later than the maximum suspend duration, and
+  // more than once, and nothing calls Suspend() before it does:
+  // - powerd waits up to 20 seconds for the suspend delays of other clients
+  //   before the first suspend attempt.
+  // - powerd retries a failed suspend attempt without a new SuspendImminent.
+  // - DarkSuspendImminent is sent when a dark resume starts, not right before
+  //   the suspend that ends it (see PowerManager::RegisterSignalHandlers()).
+  // So once commands are no longer blocked, all objects are saved and flushed
+  // after each command until Resume().
   virtual void Suspend();
 
-  // Handle resuming the system after it has been suspended.
+  // Handles the end of a suspend request: the system has fully resumed or the
+  // request was aborted.
   virtual void Resume();
 
   void set_max_suspend_duration(base::TimeDelta max_suspend_duration) {
@@ -144,6 +158,18 @@ class ResourceManager : public CommandTransceiver {
     VirtualHandle handle;
     // The detail information of the virtual handle.
     HandleInfo info;
+  };
+
+  enum class SuspendState {
+    // Not suspended; commands run normally and objects stay loaded.
+    kNoSuspend,
+    // Suspend() was called; commands with handles are blocked until
+    // |max_suspend_duration_| has passed or Resume() is called.
+    kBlockingCommands,
+    // A suspend request is still in progress after command blocking ended;
+    // commands are let through, and all loaded objects are saved and flushed
+    // after each command until Resume() is called.
+    kSavingAfterCommand,
   };
 
   // Chooses an appropriate session for eviction (or flush) from the
@@ -240,6 +266,11 @@ class ResourceManager : public CommandTransceiver {
                        const std::string& response,
                        MessageInfo* response_info);
 
+  // Processes a |command| from |sender| and returns the response. Does all the
+  // work of SendCommandWithSenderAndWait() except for saving contexts while a
+  // suspend request is in progress.
+  std::string ProcessCommand(const std::string& command, uint64_t sender);
+
   // Process an external flush context |command|.
   std::string ProcessFlushContext(const std::string& command,
                                   const MessageInfo& command_info);
@@ -292,11 +323,11 @@ class ResourceManager : public CommandTransceiver {
   std::set<TPM_RC> warnings_already_seen_;
   // Whether a FixWarnings() call is currently executing.
   bool fixing_warnings_ = false;
-  // Whether the system is currently suspended.
-  bool suspended_ = false;
-  // Time when we were suspended.
+  // Current suspend lifecycle state of the resource manager.
+  SuspendState suspend_state_ = SuspendState::kNoSuspend;
+  // Time of the Suspend() call that started the suspend request.
   base::TimeTicks suspended_timestamp_;
-  // Maximum suspend duration before the resource manager auto-resumes.
+  // How long commands with handles are blocked after Suspend(), at most.
   base::TimeDelta max_suspend_duration_;
 };
 

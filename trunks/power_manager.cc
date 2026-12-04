@@ -80,6 +80,24 @@ void PowerManager::RegisterSignalHandlers() {
   proxy_->RegisterSuspendDoneSignalHandler(resume_signal_handler,
                                            resume_signal_connect);
 
+  // NOTE: The name DarkSuspendImminent is easy to misread as "the system is
+  // in dark resume and is about to suspend again". powerd emits it when the
+  // system has just woken up into dark resume. It is the only notice that the
+  // system is up again, and it also tells clients that the system will
+  // suspend again once the dark resume work is done. It is not emitted right
+  // before that suspend: the system stays up for at least
+  // kDarkResumeMinDelayTimeout (10 seconds, see powerd's
+  // SuspendDelayController) and then suspends with no further signal.
+  // SuspendDone is not emitted in between: it comes only when the system
+  // fully resumes or the suspend request is aborted. powerd also retries a
+  // failed suspend attempt without emitting SuspendImminent again.
+  //
+  // So no signal marks the last moment before the kernel suspends, and
+  // ResourceManager does not rely on one: from Suspend() until Resume() it
+  // keeps the TPM ready for a suspend at any time. Handling
+  // DarkSuspendImminent like SuspendImminent only covers a missed
+  // SuspendImminent: Suspend() does nothing while a suspend request is
+  // already in progress.
   auto suspend_signal_handler =
       base::BindRepeating(&PowerManager::OnSuspend, ThisForBind());
   auto suspend_signal_connect =

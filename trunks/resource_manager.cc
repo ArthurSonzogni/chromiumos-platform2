@@ -129,6 +129,20 @@ void ResourceManager::SendCommandWithSender(const std::string& command,
 
 std::string ResourceManager::SendCommandWithSenderAndWait(
     const std::string& command, uint64_t sender) {
+  std::string response = ProcessCommand(command, sender);
+  if (suspend_state_ != SuspendState::kNoSuspend &&
+      !loaded_object_infos_.empty()) {
+    // A suspend request is in progress and the command left objects loaded.
+    // The kernel may suspend at any moment now, and nothing will tell us
+    // before it does (see Suspend() in the header). Leave nothing in the TPM
+    // that a TPM reset during suspend would destroy.
+    SaveAllContexts();
+  }
+  return response;
+}
+
+std::string ResourceManager::ProcessCommand(const std::string& command,
+                                            uint64_t sender) {
   // Sanitize the |command|. If this succeeds consistency of the command header
   // and the size of all other sections can be assumed.
   MessageInfo command_info;
@@ -136,21 +150,25 @@ std::string ResourceManager::SendCommandWithSenderAndWait(
   if (result != TPM_RC_SUCCESS) {
     return CreateErrorResponse(result);
   }
-  // Block all commands with handles when suspended.
+  // Block all commands with handles for a while after Suspend().
   // TODO(apronin): Add metrics to track cases when we receive commands
-  // while in the suspended state, auto-resume from it, block commands
-  // with handles as a result.
-  if (suspended_) {
+  // while in the suspended state, stop blocking them after the maximum
+  // suspend duration, block commands with handles as a result.
+  if (suspend_state_ == SuspendState::kBlockingCommands) {
     LOG(WARNING) << "Received command CC 0x" << std::hex << command_info.code
                  << " while suspended.";
-    // Make sure we resume after the maximum allowed suspend duration even
-    // if the resume event is somehow lost. Should be enough to go through
-    // suspend preparaion - and that's all we care about.
+    // Stop blocking after the maximum allowed suspend duration. It should be
+    // enough to go through suspend preparation. If we still get commands after
+    // that, the system is up without a resume event: it is in dark resume, or
+    // powerd is waiting to retry a failed suspend, or the event got lost.
+    // Stay in |kSavingAfterCommand| rather than returning to |kNoSuspend|: the
+    // kernel may still suspend at any moment, so the caller saves all contexts
+    // after each command.
     base::TimeTicks now = base::TimeTicks::Now();
     if (now < suspended_timestamp_ ||
         now >= suspended_timestamp_ + max_suspend_duration_) {
-      LOG(WARNING) << "Auto-resuming Resource Manager.";
-      suspended_ = false;
+      LOG(WARNING) << "Suspend is overdue, no longer blocking commands.";
+      suspend_state_ = SuspendState::kSavingAfterCommand;
     } else if (GetNumberOfRequestHandles(command_info.code) ||
                GetNumberOfResponseHandles(command_info.code)) {
       LOG(WARNING) << "Blocking command while suspended.";
@@ -261,17 +279,20 @@ std::string ResourceManager::SendCommandWithSenderAndWait(
 }
 
 void ResourceManager::Suspend() {
-  VLOG(1) << __func__;
-  if (!suspended_) {
+  VLOG(1) << __func__ << " (state = " << static_cast<int>(suspend_state_)
+          << ").";
+  if (suspend_state_ == SuspendState::kNoSuspend) {
     suspended_timestamp_ = base::TimeTicks::Now();
-    suspended_ = true;
+    suspend_state_ = SuspendState::kBlockingCommands;
     SaveAllContexts();
+    LOG(INFO) << "Finished saving contexts.";
   }
 }
 
 void ResourceManager::Resume() {
-  VLOG(1) << __func__ << " (suspended = " << suspended_ << ").";
-  suspended_ = false;
+  VLOG(1) << __func__ << " (state = " << static_cast<int>(suspend_state_)
+          << ").";
+  suspend_state_ = SuspendState::kNoSuspend;
 }
 
 bool ResourceManager::ChooseSessionToEvict(const MessageInfo& command_info,
@@ -351,16 +372,18 @@ ResourceManager::RetireStaleObject(TPM_HANDLE tpm_handle) {
   // The TPM assigns a transient handle only while no loaded object uses it,
   // and objects get loaded and flushed only through this class. So a record
   // that still claims |tpm_handle| describes an object that the TPM no longer
-  // holds: the TPM was reset while the object was loaded, and Suspend() did
-  // not get to save it first.
+  // holds: the TPM was reset while the object was loaded, and the object was
+  // not saved first.
   //
-  // That happens because powerd gives no notice before some suspends:
+  // That can happen because powerd gives no notice before some suspends:
   // - DarkSuspendImminent is sent when the system has just woken up into dark
   //   resume, not right before it suspends again. The system then stays up
   //   for at least 10 seconds and suspends again without any further signal.
   // - A failed suspend attempt is retried without a new SuspendImminent.
-  // Objects that clients load in such a window are lost if the suspend resets
-  // the TPM.
+  // While a suspend request is in progress, all objects are saved after each
+  // command, but the kernel can freeze this process between a command and the
+  // save. An object loaded at that moment is lost if the suspend resets the
+  // TPM.
   const VirtualHandle stale_handle = map_iter->second;
   tpm_to_virtual_handle_.erase(map_iter);
   auto iter = FindLoadedObjectInfo(stale_handle);
@@ -581,7 +604,7 @@ void ResourceManager::EvictSession(const MessageInfo& command_info) {
 
 void ResourceManager::SaveAllContexts() {
   EvictObjects(MessageInfo());
-  LOG(INFO) << "Finished saving contexts.";
+  VLOG(1) << "Finished saving contexts.";
 }
 
 std::vector<TPM_HANDLE> ResourceManager::ExtractHandlesFromBuffer(
