@@ -8,6 +8,7 @@
 #include <cstdlib>
 #include <map>
 #include <memory>
+#include <optional>
 #include <set>
 #include <string>
 #include <tuple>
@@ -341,6 +342,47 @@ void ResourceManager::CleanupFlushedHandle(VirtualHandle flushed_handle) {
   }
 }
 
+std::optional<ResourceManager::VirtualHandle>
+ResourceManager::RetireStaleObject(TPM_HANDLE tpm_handle) {
+  auto map_iter = tpm_to_virtual_handle_.find(tpm_handle);
+  if (map_iter == tpm_to_virtual_handle_.end()) {
+    return std::nullopt;
+  }
+  // The TPM assigns a transient handle only while no loaded object uses it,
+  // and objects get loaded and flushed only through this class. So a record
+  // that still claims |tpm_handle| describes an object that the TPM no longer
+  // holds: the TPM was reset while the object was loaded, and Suspend() did
+  // not get to save it first.
+  //
+  // That happens because powerd gives no notice before some suspends:
+  // - DarkSuspendImminent is sent when the system has just woken up into dark
+  //   resume, not right before it suspends again. The system then stays up
+  //   for at least 10 seconds and suspends again without any further signal.
+  // - A failed suspend attempt is retried without a new SuspendImminent.
+  // Objects that clients load in such a window are lost if the suspend resets
+  // the TPM.
+  const VirtualHandle stale_handle = map_iter->second;
+  tpm_to_virtual_handle_.erase(map_iter);
+  auto iter = FindLoadedObjectInfo(stale_handle);
+  if (iter == loaded_object_infos_.end()) {
+    return stale_handle;
+  }
+  if (iter->info.has_context) {
+    // Same end state as a normal eviction: the object is reloaded from its
+    // saved context the next time it is used.
+    LOG(WARNING) << "TPM lost the object with virtual handle 0x" << std::hex
+                 << *stale_handle << "; it will be reloaded on next use.";
+    iter->info.is_loaded = false;
+    unloaded_object_infos_.emplace(stale_handle, std::move(iter->info));
+  } else {
+    LOG(WARNING) << "TPM lost the object with virtual handle 0x" << std::hex
+                 << *stale_handle << "; it has no saved context.";
+    public_area_cache_.erase(stale_handle);
+  }
+  loaded_object_infos_.erase(iter);
+  return stale_handle;
+}
+
 ResourceManager::VirtualHandle ResourceManager::CreateVirtualHandle() {
   VirtualHandle handle;
   do {
@@ -409,45 +451,61 @@ TPM_RC ResourceManager::EnsureSessionIsLoaded(
 void ResourceManager::EvictOneObject(const MessageInfo& command_info,
                                      bool ignore_same_sender) {
   bool evicted = false;
-  for (size_t i = 0; i < loaded_object_infos_.size(); i++) {
+  for (size_t i = 0; i < loaded_object_infos_.size();) {
     auto& item = loaded_object_infos_[i];
     if (ignore_same_sender && item.info.sender == command_info.sender) {
+      i++;
       continue;
     }
     HandleInfo& info = item.info;
     if (std::find(command_info.handles.begin(), command_info.handles.end(),
                   *item.handle) != command_info.handles.end()) {
+      i++;
       continue;
     }
+    bool freed_tpm_slot = false;
     TPM_RC result = SaveContext(command_info, &info);
-    if (result == TPM_RC_REFERENCE_H0 || result == TPM_RC_HANDLE) {
-      LOG(WARNING) << "Attempted to save conext for an unknown handle: "
+    if (result == TPM_RC_REFERENCE_H0 ||
+        GetFormatOneError(result) == TPM_RC_HANDLE) {
+      LOG(WARNING) << "Attempted to save context for an unknown handle: "
                    << GetErrorString(result);
-      // Ignore this result, because the context may be flushed by previous
-      // command.
+      // The TPM no longer holds this object, so there is nothing to flush.
     } else if (result != TPM_RC_SUCCESS) {
       LOG(WARNING) << "Failed to save transient object: "
                    << GetErrorString(result);
+      i++;
       continue;
-    }
-    result = factory_.GetTpm()->FlushContextSync(info.tpm_handle, nullptr);
-    if (result == TPM_RC_HANDLE) {
-      LOG(WARNING) << "Attempted to flush conext for an unknown handle: "
-                   << GetErrorString(result);
-      // Ignore this result, because the context may be flushed by previous
-      // command.
-    } else if (result != TPM_RC_SUCCESS) {
-      LOG(WARNING) << "Failed to evict transient object: "
-                   << GetErrorString(result);
-      continue;
+    } else {
+      result = factory_.GetTpm()->FlushContextSync(info.tpm_handle, nullptr);
+      if (GetFormatOneError(result) == TPM_RC_HANDLE) {
+        LOG(WARNING) << "Attempted to flush context for an unknown handle: "
+                     << GetErrorString(result);
+        // Ignore this result, because the context may be flushed by previous
+        // command.
+      } else if (result != TPM_RC_SUCCESS) {
+        LOG(WARNING) << "Failed to evict transient object: "
+                     << GetErrorString(result);
+        i++;
+        continue;
+      } else {
+        freed_tpm_slot = true;
+      }
     }
     VLOG(1) << "EVICT_OBJECT: " << std::hex << info.tpm_handle;
-    info.is_loaded = false;
     tpm_to_virtual_handle_.erase(info.tpm_handle);
-    unloaded_object_infos_.emplace(item.handle, std::move(item.info));
+    if (info.has_context) {
+      info.is_loaded = false;
+      unloaded_object_infos_.emplace(item.handle, std::move(item.info));
+    } else {
+      LOG(WARNING) << "Dropping lost object with virtual handle 0x" << std::hex
+                   << *item.handle << "; it has no saved context.";
+      public_area_cache_.erase(item.handle);
+    }
     loaded_object_infos_.erase(loaded_object_infos_.begin() + i);
-    evicted = true;
-    break;
+    if (freed_tpm_slot) {
+      evicted = true;
+      break;
+    }
   }
   if (!evicted && ignore_same_sender) {
     EvictOneObject(command_info, /*ignore_same_sender=*/false);
@@ -467,31 +525,38 @@ void ResourceManager::EvictObjects(const MessageInfo& command_info) {
       continue;
     }
     TPM_RC result = SaveContext(command_info, &info);
-    if (result == TPM_RC_REFERENCE_H0 || result == TPM_RC_HANDLE) {
-      LOG(WARNING) << "Attempted to save conext for an unknown handle: "
+    if (result == TPM_RC_REFERENCE_H0 ||
+        GetFormatOneError(result) == TPM_RC_HANDLE) {
+      LOG(WARNING) << "Attempted to save context for an unknown handle: "
                    << GetErrorString(result);
-      // Ignore this result, because the context may be flushed by previous
-      // command.
+      // The TPM no longer holds this object, so there is nothing to flush.
     } else if (result != TPM_RC_SUCCESS) {
       LOG(WARNING) << "Failed to save transient object: "
                    << GetErrorString(result);
       continue;
-    }
-    result = factory_.GetTpm()->FlushContextSync(info.tpm_handle, nullptr);
-    if (result == TPM_RC_HANDLE) {
-      LOG(WARNING) << "Attempted to flush conext for an unknown handle: "
-                   << GetErrorString(result);
-      // Ignore this result, because the context may be flushed by previous
-      // command.
-    } else if (result != TPM_RC_SUCCESS) {
-      LOG(WARNING) << "Failed to evict transient object: "
-                   << GetErrorString(result);
-      continue;
+    } else {
+      result = factory_.GetTpm()->FlushContextSync(info.tpm_handle, nullptr);
+      if (GetFormatOneError(result) == TPM_RC_HANDLE) {
+        LOG(WARNING) << "Attempted to flush context for an unknown handle: "
+                     << GetErrorString(result);
+        // Ignore this result, because the context may be flushed by previous
+        // command.
+      } else if (result != TPM_RC_SUCCESS) {
+        LOG(WARNING) << "Failed to evict transient object: "
+                     << GetErrorString(result);
+        continue;
+      }
     }
     VLOG(1) << "EVICT_OBJECT: " << std::hex << info.tpm_handle;
-    info.is_loaded = false;
     tpm_to_virtual_handle_.erase(info.tpm_handle);
-    unloaded_object_infos_.emplace(item.handle, std::move(item.info));
+    if (info.has_context) {
+      info.is_loaded = false;
+      unloaded_object_infos_.emplace(item.handle, std::move(item.info));
+    } else {
+      LOG(WARNING) << "Dropping lost object with virtual handle 0x" << std::hex
+                   << *item.handle << "; it has no saved context.";
+      public_area_cache_.erase(item.handle);
+    }
     evict_num++;
   }
   loaded_object_infos_.resize(loaded_object_infos_.size() - evict_num);
@@ -979,6 +1044,10 @@ TPM_RC ResourceManager::ProcessInputHandle(const MessageInfo& command_info,
       if (result != TPM_RC_SUCCESS) {
         return result;
       }
+      // The TPM just assigned |handle_info.tpm_handle| to this object, so any
+      // other record that claims the same handle is stale.
+      std::optional<VirtualHandle> stale_handle =
+          RetireStaleObject(handle_info.tpm_handle);
       tpm_to_virtual_handle_[handle_info.tpm_handle] = virtual_handle;
       loaded_object_infos_.emplace_back(
           ObjectInfo{.handle = unloaded_iter->first,
@@ -986,6 +1055,19 @@ TPM_RC ResourceManager::ProcessInputHandle(const MessageInfo& command_info,
       VLOG(1) << "RELOAD_OBJECT: " << std::hex << input_handle;
       *actual_handle = handle_info.tpm_handle;
       unloaded_object_infos_.erase(unloaded_iter);
+      if (stale_handle.has_value() &&
+          std::find(command_info.handles.begin(), command_info.handles.end(),
+                    stale_handle->value()) != command_info.handles.end()) {
+        // This command also names the stale object, and that handle may
+        // already have been translated to the TPM handle that now belongs to
+        // this object. Do not send the command: if the stale object has a saved
+        // context, the caller can retry; otherwise it is gone.
+        LOG(WARNING) << "Command uses an object that the TPM lost.";
+        if (unloaded_object_infos_.count(*stale_handle) == 0) {
+          return MakeError(TPM_RC_HANDLE, FROM_HERE);
+        }
+        return TPM_RC_RETRY;
+      }
     } else {
       return MakeError(TPM_RC_HANDLE, FROM_HERE);
     }
@@ -1013,21 +1095,20 @@ TPM_HANDLE ResourceManager::ProcessOutputHandle(TPM_HANDLE handle,
   if (!IsTransientObjectHandle(handle)) {
     return handle;
   }
-  auto virtual_handle_iter = tpm_to_virtual_handle_.find(handle);
-  if (virtual_handle_iter == tpm_to_virtual_handle_.end()) {
-    VirtualHandle new_virtual_handle = CreateVirtualHandle();
-    HandleInfo new_handle_info;
-    new_handle_info.Init(handle, sender);
-    loaded_object_infos_.emplace_back(ObjectInfo{
-        .handle = new_virtual_handle, .info = std::move(new_handle_info)});
-    tpm_to_virtual_handle_[handle] = new_virtual_handle;
-    VLOG(1) << "OUTPUT_HANDLE_NEW_VIRTUAL: " << std::hex << handle << " -> "
-            << std::hex << *new_virtual_handle;
-    return *new_virtual_handle;
-  }
-  VLOG(1) << "OUTPUT_HANDLE_REPLACE: " << std::hex << handle << " -> "
-          << std::hex << *virtual_handle_iter->second;
-  return *virtual_handle_iter->second;
+  // The TPM just assigned |handle| to a new object, so any record that still
+  // claims the handle is stale. Never give its virtual handle to the new
+  // object: the caller would end up using one object under the name of
+  // another.
+  RetireStaleObject(handle);
+  VirtualHandle new_virtual_handle = CreateVirtualHandle();
+  HandleInfo new_handle_info;
+  new_handle_info.Init(handle, sender);
+  loaded_object_infos_.emplace_back(ObjectInfo{
+      .handle = new_virtual_handle, .info = std::move(new_handle_info)});
+  tpm_to_virtual_handle_[handle] = new_virtual_handle;
+  VLOG(1) << "OUTPUT_HANDLE_NEW_VIRTUAL: " << std::hex << handle << " -> "
+          << std::hex << *new_virtual_handle;
+  return *new_virtual_handle;
 }
 
 std::string ResourceManager::ReplaceHandles(

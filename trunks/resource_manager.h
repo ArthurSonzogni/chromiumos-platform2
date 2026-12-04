@@ -5,10 +5,9 @@
 #ifndef TRUNKS_RESOURCE_MANAGER_H_
 #define TRUNKS_RESOURCE_MANAGER_H_
 
-#include "trunks/command_transceiver.h"
-
 #include <cstdint>
 #include <map>
+#include <optional>
 #include <set>
 #include <string>
 #include <vector>
@@ -17,6 +16,7 @@
 #include <base/time/time.h>
 #include <base/types/strong_alias.h>
 
+#include "trunks/command_transceiver.h"
 #include "trunks/tpm_generated.h"
 #include "trunks/trunks_factory.h"
 
@@ -158,6 +158,14 @@ class ResourceManager : public CommandTransceiver {
   // Cleans up all references to and information about |flushed_virtual_handle|.
   void CleanupFlushedHandle(VirtualHandle flushed_virtual_handle);
 
+  // Retires the record of a loaded object that claims |tpm_handle|, if there
+  // is one. Call this whenever the TPM assigns |tpm_handle| to an object: such
+  // a record is then stale, because the TPM no longer holds its object. If the
+  // object has a saved context, it becomes an unloaded object and its virtual
+  // handle stays valid; otherwise the virtual handle is forgotten. Returns the
+  // virtual handle of the retired record.
+  std::optional<VirtualHandle> RetireStaleObject(TPM_HANDLE tpm_handle);
+
   // Creates a new virtual object handle. If the handle space is exhausted a
   // valid handle is flushed and re-used.
   VirtualHandle CreateVirtualHandle();
@@ -245,8 +253,9 @@ class ResourceManager : public CommandTransceiver {
                             TPM_HANDLE input_handle,
                             TPM_HANDLE* actual_handle);
 
-  // Given a TPM object handle, returns an associated virtual handle, generating
-  // a new one if necessary.
+  // Given a session handle or an object handle that the TPM just assigned,
+  // starts tracking it. For an object handle, returns a new virtual handle;
+  // other handles are returned as is.
   TPM_HANDLE ProcessOutputHandle(TPM_HANDLE object_handle, uint64_t sender);
 
   // Replaces all handles in a given |message| with |new_handles| and returns

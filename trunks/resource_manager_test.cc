@@ -408,6 +408,404 @@ TEST_F(ResourceManagerTest, InvalidVirtualHandle) {
   EXPECT_EQ(response, actual_response);
 }
 
+TEST_F(ResourceManagerTest, StaleObjectNotAliasedOnOutput) {
+  // The TPM assigns the same handle twice without a flush in between: it must
+  // have lost the first object (e.g. it was reset during a suspend that the
+  // resource manager did not get to prepare for).
+  TPM_HANDLE tpm_handle = kArbitraryObjectHandle;
+  TPM_HANDLE stale_virtual_handle = LoadHandle(tpm_handle);
+
+  // Populate public_area_cache_ for the first object so we also verify the
+  // stale cache entry is evicted on collision.
+  std::string read_public_old =
+      CreateCommand(TPM_CC_ReadPublic, {stale_virtual_handle}, kNoAuthorization,
+                    kNoParameters);
+  std::string expected_read_public = CreateCommand(
+      TPM_CC_ReadPublic, {tpm_handle}, kNoAuthorization, kNoParameters);
+  std::string old_public_response = CreateResponse(
+      TPM_RC_SUCCESS, kNoHandles, kNoAuthorization, "old_public_area");
+  EXPECT_CALL(transceiver_, SendCommandAndWait(expected_read_public))
+      .WillOnce(Return(old_public_response));
+  EXPECT_EQ(old_public_response,
+            resource_manager_.SendCommandAndWait(read_public_old));
+
+  TPM_HANDLE new_virtual_handle = LoadHandle(tpm_handle);
+  // The new object must not be reachable through the handle of the lost one.
+  EXPECT_NE(stale_virtual_handle, new_virtual_handle);
+
+  // The lost object had no saved context, so both its virtual handle and its
+  // ReadPublic cache entry are gone.
+  std::string handle_error =
+      CreateErrorResponse(TPM_RC_HANDLE | kResourceManagerTpmErrorBase);
+  EXPECT_EQ(handle_error,
+            resource_manager_.SendCommandAndWait(read_public_old));
+  std::string command = CreateCommand(TPM_CC_Sign, {stale_virtual_handle},
+                                      kNoAuthorization, kNoParameters);
+  EXPECT_EQ(handle_error, resource_manager_.SendCommandAndWait(command));
+
+  // The new virtual handle queries the TPM for its own public area and maps
+  // to the TPM handle.
+  std::string read_public_new = CreateCommand(
+      TPM_CC_ReadPublic, {new_virtual_handle}, kNoAuthorization, kNoParameters);
+  std::string new_public_response = CreateResponse(
+      TPM_RC_SUCCESS, kNoHandles, kNoAuthorization, "new_public_area");
+  EXPECT_CALL(transceiver_, SendCommandAndWait(expected_read_public))
+      .WillOnce(Return(new_public_response));
+  EXPECT_EQ(new_public_response,
+            resource_manager_.SendCommandAndWait(read_public_new));
+
+  command = CreateCommand(TPM_CC_Sign, {new_virtual_handle}, kNoAuthorization,
+                          kNoParameters);
+  std::string expected_command =
+      CreateCommand(TPM_CC_Sign, {tpm_handle}, kNoAuthorization, kNoParameters);
+  std::string response = CreateResponse(TPM_RC_SUCCESS, kNoHandles,
+                                        kNoAuthorization, kNoParameters);
+  EXPECT_CALL(transceiver_, SendCommandAndWait(expected_command))
+      .WillOnce(Return(response));
+  EXPECT_EQ(response, resource_manager_.SendCommandAndWait(command));
+}
+
+TEST_F(ResourceManagerTest, StaleObjectWithContextReloadedAfterOutput) {
+  // Get an object that is loaded and also has a saved context: evict it and
+  // use it again.
+  TPM_HANDLE tpm_handle = kArbitraryObjectHandle;
+  TPM_HANDLE old_virtual_handle = LoadHandle(tpm_handle);
+  EvictOneObject();
+  testing::Mock::VerifyAndClearExpectations(&transceiver_);
+  testing::Mock::VerifyAndClearExpectations(&tpm_);
+  std::string command = CreateCommand(TPM_CC_Sign, {old_virtual_handle},
+                                      kNoAuthorization, kNoParameters);
+  std::string expected_command =
+      CreateCommand(TPM_CC_Sign, {tpm_handle}, kNoAuthorization, kNoParameters);
+  std::string response = CreateResponse(TPM_RC_SUCCESS, kNoHandles,
+                                        kNoAuthorization, kNoParameters);
+  EXPECT_CALL(tpm_, ContextLoadSync(_, _, _)).WillOnce(Return(TPM_RC_SUCCESS));
+  EXPECT_CALL(transceiver_, SendCommandAndWait(expected_command))
+      .WillOnce(Return(response));
+  EXPECT_EQ(response, resource_manager_.SendCommandAndWait(command));
+
+  // The TPM assigns the same handle to a new object: the old one was lost.
+  TPM_HANDLE new_virtual_handle = LoadHandle(tpm_handle);
+  EXPECT_NE(old_virtual_handle, new_virtual_handle);
+
+  // The old object is reloaded from its saved context, to another TPM handle.
+  TPM_HANDLE reloaded_tpm_handle = kArbitraryObjectHandle + 1;
+  expected_command = CreateCommand(TPM_CC_Sign, {reloaded_tpm_handle},
+                                   kNoAuthorization, kNoParameters);
+  EXPECT_CALL(tpm_, ContextLoadSync(_, _, _))
+      .WillOnce(
+          DoAll(SetArgPointee<1>(reloaded_tpm_handle), Return(TPM_RC_SUCCESS)));
+  EXPECT_CALL(transceiver_, SendCommandAndWait(expected_command))
+      .WillOnce(Return(response));
+  EXPECT_EQ(response, resource_manager_.SendCommandAndWait(command));
+}
+
+TEST_F(ResourceManagerTest, StaleObjectNotAliasedOnContextLoad) {
+  // |evicted_virtual_handle| is unloaded, |stale_virtual_handle| is loaded.
+  TPM_HANDLE evicted_virtual_handle = LoadHandle(kArbitraryObjectHandle);
+  EvictOneObject();
+  testing::Mock::VerifyAndClearExpectations(&transceiver_);
+  testing::Mock::VerifyAndClearExpectations(&tpm_);
+  TPM_HANDLE tpm_handle = kArbitraryObjectHandle + 1;
+  TPM_HANDLE stale_virtual_handle = LoadHandle(tpm_handle);
+
+  // Reloading the evicted object gets the TPM handle of the loaded one: the
+  // TPM must have lost that object.
+  std::string command = CreateCommand(TPM_CC_Sign, {evicted_virtual_handle},
+                                      kNoAuthorization, kNoParameters);
+  std::string expected_command =
+      CreateCommand(TPM_CC_Sign, {tpm_handle}, kNoAuthorization, kNoParameters);
+  std::string response = CreateResponse(TPM_RC_SUCCESS, kNoHandles,
+                                        kNoAuthorization, kNoParameters);
+  EXPECT_CALL(tpm_, ContextLoadSync(_, _, _))
+      .WillOnce(DoAll(SetArgPointee<1>(tpm_handle), Return(TPM_RC_SUCCESS)));
+  EXPECT_CALL(transceiver_, SendCommandAndWait(expected_command))
+      .WillOnce(Return(response));
+  EXPECT_EQ(response, resource_manager_.SendCommandAndWait(command));
+
+  // The lost object must not be an alias of the reloaded one.
+  command = CreateCommand(TPM_CC_Sign, {stale_virtual_handle}, kNoAuthorization,
+                          kNoParameters);
+  response = CreateErrorResponse(TPM_RC_HANDLE | kResourceManagerTpmErrorBase);
+  EXPECT_EQ(response, resource_manager_.SendCommandAndWait(command));
+}
+
+TEST_F(ResourceManagerTest, StaleObjectInSameCommandWithoutContext) {
+  // |evicted_virtual_handle| is unloaded, |stale_virtual_handle| is loaded
+  // without a saved context.
+  TPM_HANDLE evicted_virtual_handle = LoadHandle(kArbitraryObjectHandle);
+  EvictOneObject();
+  testing::Mock::VerifyAndClearExpectations(&transceiver_);
+  testing::Mock::VerifyAndClearExpectations(&tpm_);
+  TPM_HANDLE tpm_handle = kArbitraryObjectHandle + 1;
+  TPM_HANDLE stale_virtual_handle = LoadHandle(tpm_handle);
+
+  // The command names both objects. Reloading the evicted one shows that the
+  // other one is lost with no saved context, after its handle was already
+  // translated. Fail immediately with TPM_RC_HANDLE without sending.
+  std::string command = CreateCommand(
+      TPM_CC_Certify, {stale_virtual_handle, evicted_virtual_handle},
+      kNoAuthorization, kNoParameters);
+  EXPECT_CALL(tpm_, ContextLoadSync(_, _, _))
+      .WillOnce(DoAll(SetArgPointee<1>(tpm_handle), Return(TPM_RC_SUCCESS)));
+  EXPECT_CALL(transceiver_, SendCommandAndWait(_)).Times(0);
+  EXPECT_EQ(CreateErrorResponse(TPM_RC_HANDLE | kResourceManagerTpmErrorBase),
+            resource_manager_.SendCommandAndWait(command));
+}
+
+TEST_F(ResourceManagerTest, StaleObjectInSameCommandWithContext) {
+  // |evicted_virtual_handle| is unloaded; |stale_virtual_handle| is loaded and
+  // also has a saved context (evicted once and reloaded).
+  TPM_HANDLE evicted_virtual_handle = LoadHandle(kArbitraryObjectHandle);
+  EvictOneObject();
+  testing::Mock::VerifyAndClearExpectations(&transceiver_);
+  testing::Mock::VerifyAndClearExpectations(&tpm_);
+  TPM_HANDLE tpm_handle = kArbitraryObjectHandle + 1;
+  TPM_HANDLE stale_virtual_handle = LoadHandle(tpm_handle);
+  EvictOneObject();
+  testing::Mock::VerifyAndClearExpectations(&transceiver_);
+  testing::Mock::VerifyAndClearExpectations(&tpm_);
+
+  std::string sign_cmd = CreateCommand(TPM_CC_Sign, {stale_virtual_handle},
+                                       kNoAuthorization, kNoParameters);
+  std::string expected_sign_cmd =
+      CreateCommand(TPM_CC_Sign, {tpm_handle}, kNoAuthorization, kNoParameters);
+  std::string sign_resp = CreateResponse(TPM_RC_SUCCESS, kNoHandles,
+                                         kNoAuthorization, kNoParameters);
+  EXPECT_CALL(tpm_, ContextLoadSync(_, _, _))
+      .WillOnce(DoAll(SetArgPointee<1>(tpm_handle), Return(TPM_RC_SUCCESS)));
+  EXPECT_CALL(transceiver_, SendCommandAndWait(expected_sign_cmd))
+      .WillOnce(Return(sign_resp));
+  EXPECT_EQ(sign_resp, resource_manager_.SendCommandAndWait(sign_cmd));
+  testing::Mock::VerifyAndClearExpectations(&transceiver_);
+  testing::Mock::VerifyAndClearExpectations(&tpm_);
+
+  // Reloading |evicted_virtual_handle| collides with |stale_virtual_handle|.
+  // The command is not sent; |stale_virtual_handle| is demoted to unloaded and
+  // TPM_RC_RETRY lets the caller retry and succeed.
+  std::string command = CreateCommand(
+      TPM_CC_Certify, {stale_virtual_handle, evicted_virtual_handle},
+      kNoAuthorization, kNoParameters);
+  EXPECT_CALL(tpm_, ContextLoadSync(_, _, _))
+      .WillOnce(DoAll(SetArgPointee<1>(tpm_handle), Return(TPM_RC_SUCCESS)));
+  EXPECT_CALL(transceiver_, SendCommandAndWait(_)).Times(0);
+  EXPECT_EQ(CreateErrorResponse(TPM_RC_RETRY),
+            resource_manager_.SendCommandAndWait(command));
+  testing::Mock::VerifyAndClearExpectations(&transceiver_);
+  testing::Mock::VerifyAndClearExpectations(&tpm_);
+
+  // On retry, |stale_virtual_handle| reloads to a distinct TPM handle while
+  // |evicted_virtual_handle| stays loaded at |tpm_handle|.
+  TPM_HANDLE reloaded_tpm_handle = kArbitraryObjectHandle + 2;
+  std::string expected_command =
+      CreateCommand(TPM_CC_Certify, {reloaded_tpm_handle, tpm_handle},
+                    kNoAuthorization, kNoParameters);
+  std::string response = CreateResponse(TPM_RC_SUCCESS, kNoHandles,
+                                        kNoAuthorization, kNoParameters);
+  EXPECT_CALL(tpm_, ContextLoadSync(_, _, _))
+      .WillOnce(
+          DoAll(SetArgPointee<1>(reloaded_tpm_handle), Return(TPM_RC_SUCCESS)));
+  EXPECT_CALL(transceiver_, SendCommandAndWait(expected_command))
+      .WillOnce(Return(response));
+  EXPECT_EQ(response, resource_manager_.SendCommandAndWait(command));
+}
+
+TEST_F(ResourceManagerTest, EvictObjectsForgetsLostObjectWithoutContext) {
+  // An object loaded with no saved context is lost from the TPM (e.g. a reset
+  // right before SaveAllContexts). Evicting it must drop the handle and its
+  // ReadPublic cache entry instead of storing a zeroed context in
+  // unloaded_object_infos_.
+  TPM_HANDLE tpm_handle = kArbitraryObjectHandle;
+  TPM_HANDLE virtual_handle = LoadHandle(tpm_handle);
+  std::string read_public = CreateCommand(TPM_CC_ReadPublic, {virtual_handle},
+                                          kNoAuthorization, kNoParameters);
+  std::string expected_read_public = CreateCommand(
+      TPM_CC_ReadPublic, {tpm_handle}, kNoAuthorization, kNoParameters);
+  std::string public_response = CreateResponse(
+      TPM_RC_SUCCESS, kNoHandles, kNoAuthorization, "cached_public_area");
+  EXPECT_CALL(transceiver_, SendCommandAndWait(expected_read_public))
+      .WillOnce(Return(public_response));
+  EXPECT_EQ(public_response, resource_manager_.SendCommandAndWait(read_public));
+  testing::Mock::VerifyAndClearExpectations(&transceiver_);
+
+  EXPECT_CALL(tpm_, ContextSaveSync(tpm_handle, _, _, _))
+      .WillOnce(Return(TPM_RC_REFERENCE_H0));
+  EXPECT_CALL(tpm_, FlushContextSync(_, _)).Times(0);
+  resource_manager_.Suspend();
+  resource_manager_.Resume();
+  testing::Mock::VerifyAndClearExpectations(&tpm_);
+
+  // Subsequent commands fail cleanly with ResourceManager's TPM_RC_HANDLE and
+  // never attempt ContextLoadSync with a zeroed context.
+  std::string handle_error =
+      CreateErrorResponse(TPM_RC_HANDLE | kResourceManagerTpmErrorBase);
+  EXPECT_CALL(tpm_, ContextLoadSync(_, _, _)).Times(0);
+  EXPECT_EQ(handle_error, resource_manager_.SendCommandAndWait(read_public));
+  std::string sign_command = CreateCommand(TPM_CC_Sign, {virtual_handle},
+                                           kNoAuthorization, kNoParameters);
+  EXPECT_EQ(handle_error, resource_manager_.SendCommandAndWait(sign_command));
+}
+
+TEST_F(ResourceManagerTest, EvictObjectsDemotesLostObjectWithContext) {
+  // A previously evicted and reloaded object (has_context == true) is lost from
+  // the TPM. SaveContext returns TPM_RC_SUCCESS without calling the TPM, and
+  // FlushContext returns a format-one TPM_RC_HANDLE. EvictObjects must demote
+  // the object to unloaded_object_infos_ instead of leaving it loaded.
+  TPM_HANDLE tpm_handle = kArbitraryObjectHandle;
+  TPM_HANDLE virtual_handle = LoadHandle(tpm_handle);
+  EvictOneObject();
+  testing::Mock::VerifyAndClearExpectations(&transceiver_);
+  testing::Mock::VerifyAndClearExpectations(&tpm_);
+
+  std::string sign_command = CreateCommand(TPM_CC_Sign, {virtual_handle},
+                                           kNoAuthorization, kNoParameters);
+  std::string expected_sign_command =
+      CreateCommand(TPM_CC_Sign, {tpm_handle}, kNoAuthorization, kNoParameters);
+  std::string ok_response = CreateResponse(TPM_RC_SUCCESS, kNoHandles,
+                                           kNoAuthorization, kNoParameters);
+  EXPECT_CALL(tpm_, ContextLoadSync(_, _, _))
+      .WillOnce(DoAll(SetArgPointee<1>(tpm_handle), Return(TPM_RC_SUCCESS)));
+  EXPECT_CALL(transceiver_, SendCommandAndWait(expected_sign_command))
+      .WillOnce(Return(ok_response));
+  EXPECT_EQ(ok_response, resource_manager_.SendCommandAndWait(sign_command));
+  testing::Mock::VerifyAndClearExpectations(&transceiver_);
+  testing::Mock::VerifyAndClearExpectations(&tpm_);
+
+  EXPECT_CALL(tpm_, ContextSaveSync(tpm_handle, _, _, _)).Times(0);
+  EXPECT_CALL(tpm_, FlushContextSync(tpm_handle, _))
+      .WillOnce(Return(TPM_RC_HANDLE | TPM_RC_P | TPM_RC_1));
+  resource_manager_.Suspend();
+  resource_manager_.Resume();
+  testing::Mock::VerifyAndClearExpectations(&tpm_);
+
+  // Next use reloads the object from its saved context.
+  TPM_HANDLE reloaded_tpm_handle = kArbitraryObjectHandle + 1;
+  std::string expected_reloaded_command = CreateCommand(
+      TPM_CC_Sign, {reloaded_tpm_handle}, kNoAuthorization, kNoParameters);
+  EXPECT_CALL(tpm_, ContextLoadSync(_, _, _))
+      .WillOnce(
+          DoAll(SetArgPointee<1>(reloaded_tpm_handle), Return(TPM_RC_SUCCESS)));
+  EXPECT_CALL(transceiver_, SendCommandAndWait(expected_reloaded_command))
+      .WillOnce(Return(ok_response));
+  EXPECT_EQ(ok_response, resource_manager_.SendCommandAndWait(sign_command));
+}
+
+TEST_F(ResourceManagerTest, EvictOneObjectSkipsLostObjectAndFreesLiveSlot) {
+  // First loaded object was lost from the TPM without a saved context; second
+  // is still live. EvictOneObject must drop the lost one and keep scanning to
+  // save and flush the live one.
+  TPM_HANDLE lost_tpm_handle = kArbitraryObjectHandle;
+  TPM_HANDLE lost_virtual_handle = LoadHandle(lost_tpm_handle);
+  TPM_HANDLE live_tpm_handle = kArbitraryObjectHandle + 1;
+  TPM_HANDLE live_virtual_handle = LoadHandle(live_tpm_handle);
+
+  std::string trigger = CreateCommand(TPM_CC_Startup, kNoHandles,
+                                      kNoAuthorization, kNoParameters);
+  std::string oom_response = CreateErrorResponse(TPM_RC_OBJECT_MEMORY);
+  std::string ok_response = CreateResponse(TPM_RC_SUCCESS, kNoHandles,
+                                           kNoAuthorization, kNoParameters);
+  EXPECT_CALL(transceiver_, SendCommandAndWait(trigger))
+      .WillOnce(Return(oom_response))
+      .WillOnce(Return(ok_response));
+  EXPECT_CALL(tpm_, ContextSaveSync(lost_tpm_handle, _, _, _))
+      .WillOnce(Return(TPM_RC_REFERENCE_H0));
+  EXPECT_CALL(tpm_, FlushContextSync(lost_tpm_handle, _)).Times(0);
+  EXPECT_CALL(tpm_, ContextSaveSync(live_tpm_handle, _, _, _))
+      .WillOnce(Return(TPM_RC_SUCCESS));
+  EXPECT_CALL(tpm_, FlushContextSync(live_tpm_handle, _))
+      .WillOnce(Return(TPM_RC_SUCCESS));
+  EXPECT_EQ(ok_response, resource_manager_.SendCommandAndWait(trigger));
+  testing::Mock::VerifyAndClearExpectations(&transceiver_);
+  testing::Mock::VerifyAndClearExpectations(&tpm_);
+
+  // The lost object is forgotten, while the live object reloads normally.
+  std::string lost_cmd = CreateCommand(TPM_CC_Sign, {lost_virtual_handle},
+                                       kNoAuthorization, kNoParameters);
+  EXPECT_EQ(CreateErrorResponse(TPM_RC_HANDLE | kResourceManagerTpmErrorBase),
+            resource_manager_.SendCommandAndWait(lost_cmd));
+
+  std::string live_cmd = CreateCommand(TPM_CC_Sign, {live_virtual_handle},
+                                       kNoAuthorization, kNoParameters);
+  std::string expected_live_cmd = CreateCommand(
+      TPM_CC_Sign, {live_tpm_handle}, kNoAuthorization, kNoParameters);
+  EXPECT_CALL(tpm_, ContextLoadSync(_, _, _))
+      .WillOnce(
+          DoAll(SetArgPointee<1>(live_tpm_handle), Return(TPM_RC_SUCCESS)));
+  EXPECT_CALL(transceiver_, SendCommandAndWait(expected_live_cmd))
+      .WillOnce(Return(ok_response));
+  EXPECT_EQ(ok_response, resource_manager_.SendCommandAndWait(live_cmd));
+}
+
+TEST_F(ResourceManagerTest,
+       EvictOneObjectDemotesLostObjectWithContextAndFreesLiveSlot) {
+  // First loaded object has a saved context (previously evicted and reloaded)
+  // and was lost from the TPM; second is still live. EvictOneObject must
+  // demote the lost one when FlushContext returns a format-one TPM_RC_HANDLE
+  // and keep scanning to save and flush the live one.
+  TPM_HANDLE lost_tpm_handle = kArbitraryObjectHandle;
+  TPM_HANDLE lost_virtual_handle = LoadHandle(lost_tpm_handle);
+  EvictOneObject();
+  testing::Mock::VerifyAndClearExpectations(&transceiver_);
+  testing::Mock::VerifyAndClearExpectations(&tpm_);
+
+  std::string lost_cmd = CreateCommand(TPM_CC_Sign, {lost_virtual_handle},
+                                       kNoAuthorization, kNoParameters);
+  std::string expected_lost_cmd = CreateCommand(
+      TPM_CC_Sign, {lost_tpm_handle}, kNoAuthorization, kNoParameters);
+  std::string ok_response = CreateResponse(TPM_RC_SUCCESS, kNoHandles,
+                                           kNoAuthorization, kNoParameters);
+  EXPECT_CALL(tpm_, ContextLoadSync(_, _, _))
+      .WillOnce(
+          DoAll(SetArgPointee<1>(lost_tpm_handle), Return(TPM_RC_SUCCESS)));
+  EXPECT_CALL(transceiver_, SendCommandAndWait(expected_lost_cmd))
+      .WillOnce(Return(ok_response));
+  EXPECT_EQ(ok_response, resource_manager_.SendCommandAndWait(lost_cmd));
+  testing::Mock::VerifyAndClearExpectations(&transceiver_);
+  testing::Mock::VerifyAndClearExpectations(&tpm_);
+
+  TPM_HANDLE live_tpm_handle = kArbitraryObjectHandle + 1;
+  TPM_HANDLE live_virtual_handle = LoadHandle(live_tpm_handle);
+
+  std::string trigger = CreateCommand(TPM_CC_Startup, kNoHandles,
+                                      kNoAuthorization, kNoParameters);
+  std::string oom_response = CreateErrorResponse(TPM_RC_OBJECT_MEMORY);
+  EXPECT_CALL(transceiver_, SendCommandAndWait(trigger))
+      .WillOnce(Return(oom_response))
+      .WillOnce(Return(ok_response));
+  EXPECT_CALL(tpm_, ContextSaveSync(lost_tpm_handle, _, _, _)).Times(0);
+  EXPECT_CALL(tpm_, FlushContextSync(lost_tpm_handle, _))
+      .WillOnce(Return(TPM_RC_HANDLE | TPM_RC_P | TPM_RC_1));
+  EXPECT_CALL(tpm_, ContextSaveSync(live_tpm_handle, _, _, _))
+      .WillOnce(Return(TPM_RC_SUCCESS));
+  EXPECT_CALL(tpm_, FlushContextSync(live_tpm_handle, _))
+      .WillOnce(Return(TPM_RC_SUCCESS));
+  EXPECT_EQ(ok_response, resource_manager_.SendCommandAndWait(trigger));
+  testing::Mock::VerifyAndClearExpectations(&transceiver_);
+  testing::Mock::VerifyAndClearExpectations(&tpm_);
+
+  // Both objects are now unloaded and reload on next use.
+  TPM_HANDLE reloaded_lost_handle = kArbitraryObjectHandle + 2;
+  std::string expected_reloaded_lost_cmd = CreateCommand(
+      TPM_CC_Sign, {reloaded_lost_handle}, kNoAuthorization, kNoParameters);
+  EXPECT_CALL(tpm_, ContextLoadSync(_, _, _))
+      .WillOnce(DoAll(SetArgPointee<1>(reloaded_lost_handle),
+                      Return(TPM_RC_SUCCESS)));
+  EXPECT_CALL(transceiver_, SendCommandAndWait(expected_reloaded_lost_cmd))
+      .WillOnce(Return(ok_response));
+  EXPECT_EQ(ok_response, resource_manager_.SendCommandAndWait(lost_cmd));
+
+  std::string live_cmd = CreateCommand(TPM_CC_Sign, {live_virtual_handle},
+                                       kNoAuthorization, kNoParameters);
+  std::string expected_live_cmd = CreateCommand(
+      TPM_CC_Sign, {live_tpm_handle}, kNoAuthorization, kNoParameters);
+  EXPECT_CALL(tpm_, ContextLoadSync(_, _, _))
+      .WillOnce(
+          DoAll(SetArgPointee<1>(live_tpm_handle), Return(TPM_RC_SUCCESS)));
+  EXPECT_CALL(transceiver_, SendCommandAndWait(expected_live_cmd))
+      .WillOnce(Return(ok_response));
+  EXPECT_EQ(ok_response, resource_manager_.SendCommandAndWait(live_cmd));
+}
+
 TEST_F(ResourceManagerTest, SimpleFuzzInputParser) {
   std::vector<TPM_HANDLE> handles = {1, 2};
   std::string parameters = "12345";
