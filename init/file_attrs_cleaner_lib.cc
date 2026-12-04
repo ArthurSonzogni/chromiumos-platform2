@@ -2,17 +2,14 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-#include "init/file_attrs_cleaner.h"
-
 #include <dirent.h>
 #include <fcntl.h>
+#include <linux/fs.h>
 #include <sys/ioctl.h>
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <sys/xattr.h>
 #include <unistd.h>
-
-#include <linux/fs.h>
 
 #include <string>
 #include <vector>
@@ -21,6 +18,8 @@
 #include <base/files/file_path.h>
 #include <base/files/scoped_file.h>
 #include <base/logging.h>
+
+#include "init/file_attrs_cleaner.h"
 
 namespace file_attrs_cleaner {
 

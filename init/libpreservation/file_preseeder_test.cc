@@ -231,7 +231,7 @@ TEST_F(FilePreseederTest, NonUtf8InlineFiles) {
   std::string serialized = preseeded_files.SerializeAsString();
   auto base64_encoded = base::Base64Encode(serialized);
   ASSERT_TRUE(brillo::WriteToFileAtomic(metadata_path_, base64_encoded.c_str(),
-                                   base64_encoded.size(), 0644));
+                                        base64_encoded.size(), 0644));
 
   EXPECT_TRUE(preseeder.LoadMetadata());
   EXPECT_TRUE(preseeder.RestoreInlineFiles());
@@ -268,7 +268,7 @@ TEST_F(FilePreseederTest, RestoreInlineFilesInvalidPathComponent) {
   std::string serialized = preseeded_files.SerializeAsString();
   auto base64_encoded = base::Base64Encode(serialized);
   ASSERT_TRUE(brillo::WriteToFileAtomic(metadata_path_, base64_encoded.c_str(),
-                                   base64_encoded.size(), 0644));
+                                        base64_encoded.size(), 0644));
 
   EXPECT_TRUE(preseeder.LoadMetadata());
   EXPECT_TRUE(preseeder.RestoreInlineFiles());

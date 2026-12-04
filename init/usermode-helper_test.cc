@@ -4,10 +4,10 @@
 
 #include "init/usermode-helper.h"
 
-#include <gtest/gtest.h>
-
 #include <initializer_list>
 #include <vector>
+
+#include <gtest/gtest.h>
 
 namespace {
 // Convenience function.

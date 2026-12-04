@@ -58,8 +58,8 @@ TEST_F(FilesystemManagerTest, CreateFileAndFixedGoalFallocate) {
   EXPECT_FALSE(fs_manager_->FileExists(base::FilePath("/bar/baz")));
 
   // Invalid file names.
-  EXPECT_FALSE(fs_manager_->CreateFileAndFixedGoalFallocate(base::FilePath("."),
-                                                            4096, 0, 0, 0, extents));
+  EXPECT_FALSE(fs_manager_->CreateFileAndFixedGoalFallocate(
+      base::FilePath("."), 4096, 0, 0, 0, extents));
   EXPECT_FALSE(fs_manager_->CreateFileAndFixedGoalFallocate(
       base::FilePath(".."), 4096, 0, 0, 0, extents));
 }
@@ -71,7 +71,8 @@ TEST_F(FilesystemManagerTest, CreateFileAndFixedGoalFallocateWithHighUidGid) {
   extent->set_length(4096);
   extent->set_goal(1024);
   EXPECT_TRUE(fs_manager_->CreateFileAndFixedGoalFallocate(
-      base::FilePath("/high_uid"), 4096, 100000 /* uid */, 200000 /* gid */, 0640, extents));
+      base::FilePath("/high_uid"), 4096, 100000 /* uid */, 200000 /* gid */,
+      0640, extents));
   EXPECT_TRUE(fs_manager_->FileExists(base::FilePath("/high_uid")));
 }
 

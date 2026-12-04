@@ -2,8 +2,6 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-#include <init/process_killer/process.h>
-
 #include <sys/types.h>
 
 #include <string>
@@ -12,6 +10,7 @@
 
 #include <base/files/file_path.h>
 #include <base/logging.h>
+#include <init/process_killer/process.h>
 #include <re2/re2.h>
 
 namespace init {

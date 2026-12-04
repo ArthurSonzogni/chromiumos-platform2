@@ -2,12 +2,12 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-#include "init/periodic_scheduler.h"
-
 #include <base/logging.h>
 #include <base/strings/string_number_conversions.h>
 #include <brillo/flag_helper.h>
 #include <brillo/syslog_logging.h>
+
+#include "init/periodic_scheduler.h"
 
 int main(int argc, char** argv) {
   DEFINE_uint64(period, 3600,

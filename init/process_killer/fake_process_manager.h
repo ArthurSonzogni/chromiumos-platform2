@@ -6,10 +6,10 @@
 #define INIT_PROCESS_KILLER_FAKE_PROCESS_MANAGER_H_
 
 #include <sys/types.h>
+
 #include <vector>
 
 #include <base/files/file_path.h>
-
 #include <init/process_killer/process.h>
 
 namespace init {

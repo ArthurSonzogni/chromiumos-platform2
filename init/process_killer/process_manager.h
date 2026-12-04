@@ -11,7 +11,6 @@
 #include <vector>
 
 #include <base/files/file_path.h>
-
 #include <init/process_killer/process.h>
 
 namespace init {

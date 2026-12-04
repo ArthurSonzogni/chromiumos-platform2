@@ -16,7 +16,6 @@
 #include <libdlcservice/utils.h>
 
 #include "gmock/gmock.h"
-
 #include "init/clobber/clobber_wipe_mock.h"
 
 namespace {

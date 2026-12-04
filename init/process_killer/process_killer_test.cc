@@ -13,7 +13,6 @@
 #include <base/strings/string_number_conversions.h>
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
-
 #include <init/process_killer/fake_process_manager.h>
 #include <init/process_killer/process.h>
 #include <init/process_killer/process_manager.h>

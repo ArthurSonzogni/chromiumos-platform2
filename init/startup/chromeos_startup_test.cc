@@ -1745,7 +1745,8 @@ TEST_F(HasAnyUserVaultsTest, NoUserVaults) {
 TEST_F(HasAnyUserVaultsTest, HasUserVaults) {
   base::FilePath shadow = base_dir_.Append("home/.shadow");
   ASSERT_TRUE(platform_->CreateDirectory(shadow));
-  base::FilePath user = shadow.Append("0123456789abcdef0123456789abcdef01234567");
+  base::FilePath user =
+      shadow.Append("0123456789abcdef0123456789abcdef01234567");
   ASSERT_TRUE(platform_->CreateDirectory(user));
   EXPECT_TRUE(startup_->HasAnyUserVaults());
 }
