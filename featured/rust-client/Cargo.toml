@@ -18,8 +18,5 @@ once_cell = "1"
 thiserror = "1.0.30"
 dbus = { version = "0.9", features = ["futures"] }
 
-[build-dependencies]
-bindgen = "0.69.4"
-
 [dev-dependencies]
 log = "0.4"
