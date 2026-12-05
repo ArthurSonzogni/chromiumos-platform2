@@ -170,6 +170,11 @@ class StorageOptions {
     inactive_queue_self_destruct_delay_ = inactive_queue_self_destruct_delay;
     return *this;
   }
+  StorageOptions& set_erase_legacy_queue_on_data_loss(
+      bool erase_legacy_queue_on_data_loss) {
+    erase_legacy_queue_on_data_loss_ = erase_legacy_queue_on_data_loss;
+    return *this;
+  }
 
   const base::FilePath& directory() const { return directory_; }
   std::string_view signature_verification_public_key() const {
@@ -208,6 +213,10 @@ class StorageOptions {
     return inactive_queue_self_destruct_delay_;
   }
 
+  bool erase_legacy_queue_on_data_loss() const {
+    return erase_legacy_queue_on_data_loss_;
+  }
+
  private:
   // Populates queue options for the given priority.
   QueueOptions PopulateQueueOptions(Priority priority) const;
@@ -228,6 +237,10 @@ class StorageOptions {
   // Delay until inactive queue self-destruct.
   base::TimeDelta inactive_queue_self_destruct_delay_ =
       StorageOptions::kDefaultQueueGarbageCollectionPeriod;
+
+  // If true, a legacy (single-generation) queue that cannot restore its
+  // metadata on startup (DATA_LOSS) is erased.
+  bool erase_legacy_queue_on_data_loss_ = true;
 
   // Maximum record size.
   size_t max_record_size_ = 1U * 1024UL * 1024UL;  // 1 MiB
@@ -299,6 +312,9 @@ class QueueOptions {
   base::TimeDelta upload_retry_delay() const { return upload_retry_delay_; }
   base::TimeDelta inactive_queue_self_destruct_delay() const {
     return storage_options_.inactive_queue_self_destruct_delay();
+  }
+  bool erase_legacy_queue_on_data_loss() const {
+    return storage_options_.erase_legacy_queue_on_data_loss();
   }
   bool can_shed_records() const { return can_shed_records_; }
   scoped_refptr<ResourceManager> disk_space_resource() const {

@@ -673,7 +673,7 @@ class StorageQueueTest
     health_module_->set_debugging(testing::get<2>(GetParam()));
     test::TestEvent<Status> initialized_event;
     const auto storage_queue = StorageQueue::Create({
-        .generation_guid = "GENERATION_GUID",
+        .generation_guid = test_generation_guid_,
         .options = options,
         .async_start_upload_cb = base::BindRepeating(
             &StorageQueueTest::AsyncStartMockUploader, base::Unretained(this)),
@@ -893,6 +893,9 @@ class StorageQueueTest
 
   base::ScopedTempDir location_;
   StorageOptions options_;
+  // Generation guid of the queue under test. Empty means a legacy
+  // (single-generation) queue.
+  GenerationGuid test_generation_guid_ = "GENERATION_GUID";
   scoped_refptr<test::TestEncryptionModule> test_encryption_module_;
   scoped_refptr<StorageQueue> storage_queue_;
   std::optional<int64_t> last_upload_generation_id_;
@@ -1184,6 +1187,149 @@ TEST_P(StorageQueueTest,
   WriteStringOrDie(kMoreData[2]);
 
   // Set uploader expectations. Previous data is all lost.
+  test::TestCallbackAutoWaiter waiter;
+  EXPECT_CALL(set_mock_uploader_expectations_,
+              Call(Eq(UploaderInterface::UploadReason::PERIODIC)))
+      .WillOnce(Invoke([&waiter, this](UploaderInterface::UploadReason reason) {
+        return TestUploader::SetUp(&waiter, this)
+            .Required(0, kData[0])
+            .Required(1, kData[1])
+            .Required(2, kData[2])
+            .Required(3, kMoreData[0])
+            .Required(4, kMoreData[1])
+            .Required(5, kMoreData[2])
+            .Complete();
+      }))
+      .RetiresOnSaturation();
+
+  // Trigger upload.
+  task_environment_.FastForwardBy(base::Seconds(1));
+}
+
+TEST_P(StorageQueueTest, LegacyQueueReopenWithMissingMetadataIsErased) {
+  // Legacy (single-generation) queue has no generation guid.
+  test_generation_guid_.clear();
+
+  CreateTestStorageQueueOrDie(BuildStorageQueueOptionsPeriodic());
+  WriteStringOrDie(kData[0]);
+  WriteStringOrDie(kData[1]);
+  WriteStringOrDie(kData[2]);
+
+  // Upload before reset so `last_upload_generation_id_` and
+  // `last_record_digest_map_` record the original generation.
+  {
+    test::TestCallbackAutoWaiter waiter;
+    EXPECT_CALL(set_mock_uploader_expectations_,
+                Call(Eq(UploaderInterface::UploadReason::PERIODIC)))
+        .WillOnce(
+            Invoke([&waiter, this](UploaderInterface::UploadReason reason) {
+              return TestUploader::SetUp(&waiter, this)
+                  .Required(0, kData[0])
+                  .Required(1, kData[1])
+                  .Required(2, kData[2])
+                  .Complete();
+            }))
+        .RetiresOnSaturation();
+
+    task_environment_.FastForwardBy(base::Seconds(1));
+  }
+  ASSERT_TRUE(last_upload_generation_id_.has_value());
+  const int64_t old_generation_id = last_upload_generation_id_.value();
+
+  // Save copy of options.
+  const QueueOptions options = storage_queue_->options();
+
+  ResetTestStorageQueue();
+
+  // Delete all metadata files.
+  EnsureDeletingFiles(
+      options.directory(),
+      /*recursive=*/false, base::FileEnumerator::FILES,
+      base::StrCat({StorageDirectory::kMetadataFileNamePrefix, ".*"}));
+
+  // Reopen. Metadata cannot be restored (DATA_LOSS), so the legacy queue is
+  // erased; being empty, it does not trigger init resume upload.
+  EXPECT_CALL(set_mock_uploader_expectations_,
+              Call(Eq(UploaderInterface::UploadReason::INIT_RESUME)))
+      .Times(0);
+  CreateTestStorageQueueOrDie(BuildStorageQueueOptionsPeriodic());
+
+  // Old files on disk and their disk-space reservations should be gone.
+  EXPECT_TRUE(base::IsDirectoryEmpty(options.directory()));
+  EXPECT_THAT(options_.disk_space_resource()->GetUsed(), Eq(0u));
+
+  WriteStringOrDie(kMoreData[0]);
+  WriteStringOrDie(kMoreData[1]);
+  WriteStringOrDie(kMoreData[2]);
+
+  // Set uploader expectations. Previous data is all lost and a new generation
+  // id is assigned.
+  {
+    test::TestCallbackAutoWaiter waiter;
+    EXPECT_CALL(set_mock_uploader_expectations_,
+                Call(Eq(UploaderInterface::UploadReason::PERIODIC)))
+        .WillOnce(
+            Invoke([&waiter, this](UploaderInterface::UploadReason reason) {
+              return TestUploader::SetUp(&waiter, this)
+                  .Required(0, kMoreData[0])
+                  .Required(1, kMoreData[1])
+                  .Required(2, kMoreData[2])
+                  .Complete();
+            }))
+        .RetiresOnSaturation();
+
+    // Trigger upload.
+    task_environment_.FastForwardBy(base::Seconds(1));
+  }
+  ASSERT_TRUE(last_upload_generation_id_.has_value());
+  EXPECT_THAT(last_upload_generation_id_.value(), Ne(old_generation_id));
+}
+
+TEST_P(StorageQueueTest,
+       LegacyQueueReopenWithMissingMetadataIsKeptWhenDisabled) {
+  // Legacy (single-generation) queue has no generation guid.
+  test_generation_guid_.clear();
+  // Kill switch: do not erase the legacy queue on DATA_LOSS.
+  options_.set_erase_legacy_queue_on_data_loss(false);
+
+  CreateTestStorageQueueOrDie(BuildStorageQueueOptionsPeriodic());
+  WriteStringOrDie(kData[0]);
+  WriteStringOrDie(kData[1]);
+  WriteStringOrDie(kData[2]);
+
+  // Save copy of options.
+  const QueueOptions options = storage_queue_->options();
+
+  ResetTestStorageQueue();
+
+  // Delete all metadata files.
+  EnsureDeletingFiles(
+      options.directory(),
+      /*recursive=*/false, base::FileEnumerator::FILES,
+      base::StrCat({StorageDirectory::kMetadataFileNamePrefix, ".*"}));
+
+  // Avoid init resume upload upon non-empty queue restart.
+  {
+    test::TestCallbackAutoWaiter waiter;
+    EXPECT_CALL(set_mock_uploader_expectations_,
+                Call(Eq(UploaderInterface::UploadReason::INIT_RESUME)))
+        .WillOnce(Invoke([&waiter](UploaderInterface::UploadReason reason) {
+          waiter.Signal();
+          return base::unexpected(
+              Status(error::UNAVAILABLE, "Skipped upload in test"));
+        }))
+        .RetiresOnSaturation();
+
+    // Reopen. Metadata cannot be restored (DATA_LOSS), but the queue is
+    // kept.
+    CreateTestStorageQueueOrDie(BuildStorageQueueOptionsPeriodic());
+  }
+
+  WriteStringOrDie(kMoreData[0]);
+  WriteStringOrDie(kMoreData[1]);
+  WriteStringOrDie(kMoreData[2]);
+
+  // Set uploader expectations. Previous data is still there.
   test::TestCallbackAutoWaiter waiter;
   EXPECT_CALL(set_mock_uploader_expectations_,
               Call(Eq(UploaderInterface::UploadReason::PERIODIC)))

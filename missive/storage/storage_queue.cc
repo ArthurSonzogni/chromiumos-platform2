@@ -318,8 +318,22 @@ Status StorageQueue::DoInit() {
       // If generation id is also unknown, reset all parameters as they were
       // at the beginning of Init(). Some of them might have been changed
       // earlier.
-      if (generation_id_ <= 0) {
-        LOG(ERROR) << "Unable to retrieve generation id, performing full reset";
+      //
+      // Additionally, perform a full reset if a legacy queue encounters
+      // unrecoverable DATA_LOSS, erasing its files so it does not stay stuck
+      // indefinitely (see b/458321208).
+      const bool force_legacy_reset =
+          options_.erase_legacy_queue_on_data_loss() &&
+          generation_guid_.empty() && status.error_code() == error::DATA_LOSS;
+      if (generation_id_ <= 0 || force_legacy_reset) {
+        if (generation_id_ <= 0) {
+          LOG(ERROR)
+              << "Unable to retrieve generation id, performing full reset";
+        } else {
+          LOG(ERROR) << "Legacy queue " << options_.directory().MaybeAsASCII()
+                     << " encountered DATA_LOSS, performing full reset";
+        }
+        generation_id_ = 0;
         next_sequencing_id_ = 0;
         first_sequencing_id_ = 0;
         first_unconfirmed_sequencing_id_ = std::nullopt;

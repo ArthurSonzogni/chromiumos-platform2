@@ -5,6 +5,7 @@
 #include "missive/missive/missive_impl.h"
 
 #include <memory>
+#include <optional>
 #include <string>
 #include <utility>
 
@@ -118,6 +119,17 @@ class MissiveImplTest : public ::testing::Test {
                 /*max=*/analytics::ResourceCollectorMemory::kUmaMax))
         .WillByDefault(Return(true));
 
+    StartUpMissive();
+    EXPECT_TRUE(compression_module_->is_enabled());
+    EXPECT_TRUE(encryption_module_->is_enabled());
+    ASSERT_TRUE(erase_legacy_queue_on_data_loss_.has_value());
+    EXPECT_TRUE(erase_legacy_queue_on_data_loss_.value());
+  }
+
+  void TearDown() override { TearDownMissive(); }
+
+  void StartUpMissive(
+      std::optional<bool> erase_legacy_queue_on_data_loss = std::nullopt) {
     missive_ = std::make_unique<MissiveImpl>();
     missive_
         ->SetUploadClientFactory(base::BindOnce(
@@ -169,6 +181,8 @@ class MissiveImplTest : public ::testing::Test {
                base::RepeatingClosure storage_upload_success_cb,
                base::OnceCallback<void(StatusOr<scoped_refptr<StorageModule>>)>
                    callback) {
+              self->erase_legacy_queue_on_data_loss_ =
+                  storage_options.erase_legacy_queue_on_data_loss();
               self->storage_module_ = base::MakeRefCounted<MockStorageModule>();
               std::move(callback).Run(self->storage_module_);
             },
@@ -180,22 +194,35 @@ class MissiveImplTest : public ::testing::Test {
                                         false);
     fake_platform_features_->SetEnabled(MissiveArgs::kStorageFeature.name,
                                         true);
+    if (erase_legacy_queue_on_data_loss.has_value()) {
+      fake_platform_features_->SetEnabled(
+          MissiveArgs::kEraseLegacyQueueOnDataLossFeature.name,
+          erase_legacy_queue_on_data_loss.value());
+    }
     fake_platform_features_ptr_ = fake_platform_features_.get();
 
     test::TestEvent<Status> started;
     missive_->StartUp(dbus_test_environment_.mock_bus(),
                       fake_platform_features_ptr_, started.cb());
     ASSERT_OK(started.result());
-    EXPECT_TRUE(compression_module_->is_enabled());
-    EXPECT_TRUE(encryption_module_->is_enabled());
   }
 
-  void TearDown() override {
+  void TearDownMissive() {
     if (missive_) {
       ASSERT_OK(missive_->ShutDown());
       health_module_delegate_ = nullptr;  // No longer available.
     }
-    // Let everything ongoing to finish.
+    // Let everything ongoing (e.g., Scheduler jobs) finish before destroying
+    // `missive_`.
+    task_environment_.RunUntilIdle();
+    missive_.reset();
+    storage_module_.reset();
+    server_configuration_controller_.reset();
+    encryption_module_.reset();
+    compression_module_.reset();
+    upload_client_.reset();
+    erase_legacy_queue_on_data_loss_.reset();
+    // Let asynchronous teardowns (e.g., SequenceBound `MissiveArgs`) finish.
     task_environment_.RunUntilIdle();
   }
 
@@ -212,6 +239,7 @@ class MissiveImplTest : public ::testing::Test {
   scoped_refptr<CompressionModule> compression_module_;
   scoped_refptr<EncryptionModuleInterface> encryption_module_;
   scoped_refptr<MockStorageModule> storage_module_;
+  std::optional<bool> erase_legacy_queue_on_data_loss_;
   scoped_refptr<ServerConfigurationController> server_configuration_controller_;
   std::unique_ptr<MissiveImpl> missive_;
 };
@@ -520,5 +548,12 @@ TEST_F(MissiveImplTest, ConfigFileDynamicParametersUpdateTest) {
   task_environment_.RunUntilIdle();
 
   EXPECT_TRUE(server_configuration_controller_->is_enabled());
+}
+
+TEST_F(MissiveImplTest, EraseLegacyQueueOnDataLossDisabledTest) {
+  TearDownMissive();
+  StartUpMissive(/*erase_legacy_queue_on_data_loss=*/false);
+  ASSERT_TRUE(erase_legacy_queue_on_data_loss_.has_value());
+  EXPECT_FALSE(erase_legacy_queue_on_data_loss_.value());
 }
 }  // namespace reporting

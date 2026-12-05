@@ -278,6 +278,8 @@ TEST_F(MissiveArgsTest, DefaultStorageValues) {
               Eq(MissiveArgs::kControlledDegradationDefault));
   EXPECT_THAT(storage.value().legacy_storage_enabled,
               StrEq(MissiveArgs::kLegacyStorageEnabledDefault));
+  EXPECT_THAT(storage.value().erase_legacy_queue_on_data_loss,
+              Eq(MissiveArgs::kEraseLegacyQueueOnDataLossDefault));
   EXPECT_THAT(storage.value().signature_verification_dev_enabled,
               Eq(MissiveArgs::kSignatureVerificationDevEnabledDefault));
 }
@@ -300,6 +302,8 @@ TEST_F(MissiveArgsTest, ExplicitStorageValues) {
   fake_platform_features->SetParam(MissiveArgs::kStorageFeature.name,
                                    MissiveArgs::kLegacyStorageEnabledParameter,
                                    "SECURITY");
+  fake_platform_features->SetEnabled(
+      MissiveArgs::kEraseLegacyQueueOnDataLossFeature.name, false);
   fake_platform_features->SetParam(
       MissiveArgs::kStorageFeature.name,
       MissiveArgs::kSignatureVerificationDevEnabledParameter, "True");
@@ -314,6 +318,7 @@ TEST_F(MissiveArgsTest, ExplicitStorageValues) {
   EXPECT_FALSE(storage.value().compression_enabled);
   EXPECT_TRUE(storage.value().controlled_degradation);
   EXPECT_THAT(storage.value().legacy_storage_enabled, StrEq("SECURITY"));
+  EXPECT_FALSE(storage.value().erase_legacy_queue_on_data_loss);
   // Encryption and signature verification parameters are ignored.
   EXPECT_TRUE(storage.value().encryption_enabled);
   EXPECT_FALSE(storage.value().signature_verification_dev_enabled);
@@ -386,6 +391,8 @@ TEST_F(MissiveArgsTest, ListeningForStorageValuesUpdate) {
                 Eq(MissiveArgs::kControlledDegradationDefault));
     EXPECT_THAT(storage.value().legacy_storage_enabled,
                 StrEq(MissiveArgs::kLegacyStorageEnabledDefault));
+    EXPECT_THAT(storage.value().erase_legacy_queue_on_data_loss,
+                Eq(MissiveArgs::kEraseLegacyQueueOnDataLossDefault));
     EXPECT_THAT(storage.value().signature_verification_dev_enabled,
                 Eq(MissiveArgs::kSignatureVerificationDevEnabledDefault));
   }
@@ -413,6 +420,8 @@ TEST_F(MissiveArgsTest, ListeningForStorageValuesUpdate) {
   fake_platform_features_ptr->SetParam(
       MissiveArgs::kStorageFeature.name,
       MissiveArgs::kLegacyStorageEnabledParameter, "SECURITY,IMMEDIATE");
+  fake_platform_features_ptr->SetEnabled(
+      MissiveArgs::kEraseLegacyQueueOnDataLossFeature.name, false);
   fake_platform_features_ptr->SetParam(
       MissiveArgs::kStorageFeature.name,
       MissiveArgs::kSignatureVerificationDevEnabledParameter, "True");
@@ -425,6 +434,7 @@ TEST_F(MissiveArgsTest, ListeningForStorageValuesUpdate) {
     EXPECT_FALSE(storage.compression_enabled);
     EXPECT_TRUE(storage.controlled_degradation);
     EXPECT_THAT(storage.legacy_storage_enabled, StrEq("SECURITY,IMMEDIATE"));
+    EXPECT_FALSE(storage.erase_legacy_queue_on_data_loss);
     // Encryption and signature verification parameters are ignored.
     EXPECT_TRUE(storage.encryption_enabled);
     EXPECT_FALSE(storage.signature_verification_dev_enabled);

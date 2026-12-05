@@ -260,6 +260,11 @@ void MissiveImpl::OnStorageParameters(
   signature_verification_dev_flag_ =
       base::MakeRefCounted<SignatureVerificationDevFlag>(
           parameters.signature_verification_dev_enabled);
+  LOG(WARNING) << "Flag `erase_legacy_queue_on_data_loss` is initially "
+               << (parameters.erase_legacy_queue_on_data_loss ? "enabled"
+                                                              : "disabled");
+  storage_options.set_erase_legacy_queue_on_data_loss(
+      parameters.erase_legacy_queue_on_data_loss);
   args_->AsyncCall(&MissiveArgs::OnStorageParametersUpdate)
       .WithArgs(base::BindPostTaskToCurrentDefault(base::BindRepeating(
                     &MissiveImpl::OnStorageParametersUpdate, GetWeakPtr())),
@@ -579,6 +584,8 @@ void MissiveImpl::OnStorageParametersUpdate(
     self->storage_module_->SetLegacyEnabledPriorities(
         storage_parameters.legacy_storage_enabled);
   }
+  // Note: `erase_legacy_queue_on_data_loss` is intentionally evaluated only at
+  // startup during StorageQueue initialization and is not updated dynamically.
 }
 
 void MissiveImpl::OnConfigFileParametersUpdate(

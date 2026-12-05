@@ -67,6 +67,16 @@ class MissiveArgs {
       "signature_verification_dev_enabled";
   static constexpr VariationsFeature kStorageFeature{
       "CrOSLateBootMissiveStorage", FEATURE_ENABLED_BY_DEFAULT};
+  // Dedicated kill switch (separate from `kStorageFeature` so it can be
+  // disabled independently): when enabled (default), a legacy
+  // (single-generation) queue that cannot restore its metadata on startup
+  // (DATA_LOSS) has its files erased.
+  static constexpr VariationsFeature kEraseLegacyQueueOnDataLossFeature{
+      "CrOSLateBootMissiveEraseLegacyQueueOnDataLoss",
+      FEATURE_ENABLED_BY_DEFAULT};
+  static constexpr bool kEraseLegacyQueueOnDataLossDefault =
+      kEraseLegacyQueueOnDataLossFeature.default_state ==
+      FEATURE_ENABLED_BY_DEFAULT;
   struct StorageParameters {
     bool compression_enabled = kCompressionEnabledDefault;
     bool encryption_enabled = kEncryptionEnabledDefault;
@@ -74,6 +84,7 @@ class MissiveArgs {
     std::string legacy_storage_enabled = kLegacyStorageEnabledDefault;
     bool signature_verification_dev_enabled =
         kSignatureVerificationDevEnabledDefault;
+    bool erase_legacy_queue_on_data_loss = kEraseLegacyQueueOnDataLossDefault;
   };
 
   // Configuration file feature parameters:

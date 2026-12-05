@@ -104,8 +104,9 @@ const char* MissiveArgs::kLegacyStorageEnabledDefault = "";
 
 MissiveArgs::MissiveArgs(feature::PlatformFeaturesInterface* feature_lib)
     : feature_lib_(feature_lib),
-      features_to_load_(
-          {&kCollectorFeature, &kStorageFeature, &kConfigFileFeature}) {
+      features_to_load_({&kCollectorFeature, &kStorageFeature,
+                         &kConfigFileFeature,
+                         &kEraseLegacyQueueOnDataLossFeature}) {
   CHECK(feature_lib_);
   feature_lib_->GetParamsAndEnabled(
       features_to_load_, base::BindPostTaskToCurrentDefault(base::BindOnce(
@@ -246,6 +247,10 @@ void MissiveArgs::UpdateParameters(
     storage_parameters_.legacy_storage_enabled =
         legacy_storage_enabled.empty() ? kLegacyStorageEnabledDefault
                                        : legacy_storage_enabled;
+    auto erase_it = result.find(kEraseLegacyQueueOnDataLossFeature.name);
+    storage_parameters_.erase_legacy_queue_on_data_loss =
+        erase_it != result.end() ? erase_it->second.enabled
+                                 : kEraseLegacyQueueOnDataLossDefault;
     storage_parameters_.signature_verification_dev_enabled =
         kSignatureVerificationDevEnabledDefault;
   }
