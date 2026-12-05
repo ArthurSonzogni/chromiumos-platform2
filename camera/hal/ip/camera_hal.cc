@@ -9,13 +9,16 @@
 #include <sys/types.h>
 #include <sys/uio.h>
 
+#include <algorithm>
 #include <utility>
 
 #include <base/files/scoped_file.h>
 #include <base/functional/bind.h>
 #include <base/strings/string_number_conversions.h>
 #include <brillo/dbus/dbus_connection.h>
+#include <brillo/errors/error.h>
 #include <chromeos-config/libcros_config/cros_config.h>
+#include <dbus/object_proxy.h>
 #include <mojo/core/embedder/embedder.h>
 #include <mojo/public/cpp/platform/platform_channel.h>
 #include <mojo/public/cpp/system/invitation.h>
@@ -152,19 +155,78 @@ void CameraHal::TearDown() {
 }
 
 void CameraHal::InitOnIpcThread(scoped_refptr<Future<int>> return_val) {
-  brillo::DBusConnection dbus_connection;
-  org::chromium::IpPeripheralService::CameraDetectorProxy proxy(
-      dbus_connection.Connect(), "org.chromium.IpPeripheralService");
+  dbus_connection_ = std::make_unique<brillo::DBusConnection>();
+  scoped_refptr<dbus::Bus> bus = dbus_connection_->Connect();
+  if (!bus) {
+    LOGF(ERROR) << "Failed to connect to system D-Bus";
+    dbus_connection_.reset();
+    return_val->Set(-ENODEV);
+    return;
+  }
+
+  proxy_ =
+      std::make_unique<org::chromium::IpPeripheralService::CameraDetectorProxy>(
+          bus, "org.chromium.IpPeripheralService");
+  dbus::ObjectProxy* object_proxy = proxy_->GetObjectProxy();
+  object_proxy->SetNameOwnerChangedCallback(base::BindRepeating(
+      &CameraHal::OnNameOwnerChanged, weak_ptr_factory_.GetWeakPtr()));
+  object_proxy->WaitForServiceToBeAvailable(base::BindOnce(
+      &CameraHal::OnServiceAvailable, weak_ptr_factory_.GetWeakPtr()));
+  return_val->Set(0);
+}
+
+void CameraHal::OnServiceAvailable(bool is_available) {
+  if (!is_available) {
+    LOGF(ERROR) << "org.chromium.IpPeripheralService is not available";
+    return;
+  }
+  if (!service_available_) {
+    service_available_ = true;
+    BootstrapMojoOnIpcThread();
+  }
+}
+
+void CameraHal::OnNameOwnerChanged(const std::string& old_owner,
+                                   const std::string& new_owner) {
+  if (new_owner.empty()) {
+    service_available_ = false;
+    bootstrap_retry_timer_.Stop();
+    bootstrap_retry_delay_ = kInitialBootstrapRetryDelay;
+    DisconnectOnIpcThread();
+    return;
+  }
+
+  bool was_available = service_available_;
+  service_available_ = true;
+  if (!was_available || !old_owner.empty() || !detector_.is_bound()) {
+    bootstrap_retry_timer_.Stop();
+    bootstrap_retry_delay_ = kInitialBootstrapRetryDelay;
+    if (detector_.is_bound()) {
+      DisconnectOnIpcThread();
+    }
+    BootstrapMojoOnIpcThread();
+  }
+}
+
+void CameraHal::BootstrapMojoOnIpcThread() {
+  bootstrap_retry_timer_.Stop();
+  if (!proxy_ || detector_.is_bound()) {
+    return;
+  }
 
   mojo::PlatformChannel channel;
   base::ScopedFD handle =
       channel.TakeRemoteEndpoint().TakePlatformHandle().TakeFD();
 
-  if (!proxy.BootstrapMojoConnection(handle, nullptr)) {
-    LOGF(ERROR) << "Failed to send handle over DBus";
-    return_val->Set(-ENODEV);
+  brillo::ErrorPtr error;
+  if (!proxy_->BootstrapMojoConnection(handle, &error)) {
+    LOGF(ERROR) << "Failed to send handle over DBus: "
+                << (error ? error->GetMessage() : "unknown error");
+    ScheduleBootstrapRetryOnIpcThread();
     return;
   }
+
+  bootstrap_retry_delay_ = kInitialBootstrapRetryDelay;
 
   mojo::OutgoingInvitation invitation;
   mojo::ScopedMessagePipeHandle pipe = invitation.AttachMessagePipe(0);
@@ -187,15 +249,62 @@ void CameraHal::InitOnIpcThread(scoped_refptr<Future<int>> return_val) {
       base::BindOnce(&CameraHal::OnConnectionError, base::Unretained(this)));
 
   detector_->RegisterConnectionListener(std::move(listener));
-  return_val->Set(0);
+  LOGF(INFO) << "Connected to IP peripheral server";
 }
 
-void CameraHal::DestroyOnIpcThread(scoped_refptr<Future<void>> return_val) {
+void CameraHal::ScheduleBootstrapRetryOnIpcThread() {
+  if (!service_available_ || detector_.is_bound() || !proxy_ ||
+      bootstrap_retry_timer_.IsRunning()) {
+    return;
+  }
+
+  LOGF(WARNING) << "Retrying IP peripheral Mojo bootstrap in "
+                << bootstrap_retry_delay_.InSeconds() << "s";
+  bootstrap_retry_timer_.Start(
+      FROM_HERE, bootstrap_retry_delay_,
+      base::BindOnce(&CameraHal::BootstrapMojoOnIpcThread,
+                     weak_ptr_factory_.GetWeakPtr()));
+  bootstrap_retry_delay_ =
+      std::min(bootstrap_retry_delay_ * 2, kMaxBootstrapRetryDelay);
+}
+
+void CameraHal::DisconnectOnIpcThread() {
   receiver_.reset();
   detector_.reset();
 
+  std::vector<std::string> connected_ips;
   {
     base::AutoLock l(camera_map_lock_);
+    connected_ips.reserve(ip_to_id_.size());
+    for (const auto& entry : ip_to_id_) {
+      connected_ips.push_back(entry.first);
+    }
+  }
+
+  for (const auto& ip : connected_ips) {
+    OnDeviceDisconnected(ip);
+  }
+
+  {
+    base::AutoLock l(camera_map_lock_);
+    for (const auto& ip : connected_ips) {
+      ip_to_id_.erase(ip);
+    }
+  }
+}
+
+void CameraHal::DestroyOnIpcThread(scoped_refptr<Future<void>> return_val) {
+  weak_ptr_factory_.InvalidateWeakPtrs();
+  bootstrap_retry_timer_.Stop();
+  service_available_ = false;
+  receiver_.reset();
+  detector_.reset();
+  proxy_.reset();
+  dbus_connection_.reset();
+
+  {
+    base::AutoLock l(camera_map_lock_);
+    ip_to_id_.clear();
     cameras_.clear();
   }
 
@@ -203,20 +312,12 @@ void CameraHal::DestroyOnIpcThread(scoped_refptr<Future<void>> return_val) {
 }
 
 void CameraHal::OnConnectionError() {
-  receiver_.reset();
-  detector_.reset();
-
-  {
-    base::AutoLock l(camera_map_lock_);
-    while (!ip_to_id_.empty()) {
-      const std::string ip = ip_to_id_.begin()->first;
-
-      base::AutoUnlock u(camera_map_lock_);
-      OnDeviceDisconnected(ip);
-    }
+  LOGF(WARNING) << "Lost connection to IP peripheral server; waiting for "
+                   "reconnect";
+  DisconnectOnIpcThread();
+  if (service_available_) {
+    ScheduleBootstrapRetryOnIpcThread();
   }
-
-  LOGF(FATAL) << "Lost connection to IP peripheral server";
 }
 
 void CameraHal::OnDeviceConnected(

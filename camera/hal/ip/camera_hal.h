@@ -13,9 +13,13 @@
 #include <string>
 #include <vector>
 
+#include <base/memory/weak_ptr.h>
 #include <base/synchronization/atomic_flag.h>
 #include <base/synchronization/lock.h>
 #include <base/synchronization/waitable_event.h>
+#include <base/time/time.h>
+#include <base/timer/timer.h>
+#include <brillo/dbus/dbus_connection.h>
 #include <mojo/public/cpp/bindings/pending_remote.h>
 #include <mojo/public/cpp/bindings/receiver.h>
 #include <mojo/public/cpp/bindings/remote.h>
@@ -24,6 +28,7 @@
 #include "camera/mojo/ip/ip_camera.mojom.h"
 #include "cros-camera/camera_mojo_channel_manager_token.h"
 #include "cros-camera/future.h"
+#include "dbus_proxies/dbus-proxies.h"
 #include "hal/ip/camera_device.h"
 
 namespace cros {
@@ -63,10 +68,26 @@ class CameraHal : public mojom::IpCameraConnectionListener {
   void OnDeviceDisconnected(const std::string& ip) override;
 
   void InitOnIpcThread(scoped_refptr<Future<int>> return_val);
+  void OnServiceAvailable(bool is_available);
+  void OnNameOwnerChanged(const std::string& old_owner,
+                          const std::string& new_owner);
+  void BootstrapMojoOnIpcThread();
+  void ScheduleBootstrapRetryOnIpcThread();
+  void DisconnectOnIpcThread();
   void DestroyOnIpcThread(scoped_refptr<Future<void>> return_val);
   void OnConnectionError();
 
+  static constexpr base::TimeDelta kInitialBootstrapRetryDelay =
+      base::Seconds(1);
+  static constexpr base::TimeDelta kMaxBootstrapRetryDelay = base::Seconds(30);
+
   base::AtomicFlag initialized_;
+  std::unique_ptr<brillo::DBusConnection> dbus_connection_;
+  std::unique_ptr<org::chromium::IpPeripheralService::CameraDetectorProxy>
+      proxy_;
+  bool service_available_ = false;
+  base::OneShotTimer bootstrap_retry_timer_;
+  base::TimeDelta bootstrap_retry_delay_ = kInitialBootstrapRetryDelay;
   mojo::Remote<mojom::IpCameraDetector> detector_;
   mojo::Receiver<IpCameraConnectionListener> receiver_;
 
@@ -85,6 +106,9 @@ class CameraHal : public mojom::IpCameraConnectionListener {
 
   // Mojo manager token which is used for Mojo communication.
   CameraMojoChannelManagerToken* mojo_manager_token_;
+
+  // WeakPtrFactory bound to mojo::core::GetIOTaskRunner().
+  base::WeakPtrFactory<CameraHal> weak_ptr_factory_{this};
 };
 
 }  // namespace cros
