@@ -74,6 +74,15 @@ void LockboxCacheManager::InvokeLockboxCacheTool() {
   }
 }
 
+void LockboxCacheManager::RemoveNvramFile() {
+  // DeleteFile() returns true even if the source path is absent, but throws an
+  // error that might be confusing. So we check the existence first.
+  if (base::PathExists(lockbox_nvram_file_path_) &&
+      !brillo::DeleteFile(lockbox_nvram_file_path_)) {
+    LOG(ERROR) << "Failed to remove the nvram file!";
+  }
+}
+
 bool LockboxCacheManager::Run() {
   // Only needed if tpm version is dynamic. Otherwise, no-op.
   PopulateLockboxNvramFile();
@@ -94,13 +103,8 @@ bool LockboxCacheManager::Run() {
     return false;
   }
 
-  // There are no other consumers of the nvram data, so remove it. DeleteFile()
-  // returns true even if the source path is absent, but throws an error that
-  // might be confusing. So we check the existence first.
-  if (base::PathExists(lockbox_nvram_file_path_) &&
-      !brillo::DeleteFile(lockbox_nvram_file_path_)) {
-    LOG(ERROR) << "Failed to remove the nvram file!";
-  }
+  // There are no other consumers of the nvram data, so remove it.
+  RemoveNvramFile();
   return true;
 }
 
@@ -125,23 +129,72 @@ void LockboxCacheManager::PopulateLockboxNvramFile() {
   // Use tpm_manager to read the NV space.
   // Note: tpm_manager should be available at this stage.
 
-  static const char* kNvramIndex;
+  const char* nvram_index = nullptr;
+  bool is_tpm2 = false;
   TPM_SELECT_BEGIN;
-  TPM1_SECTION({ kNvramIndex = "0x20000004"; });
-  TPM2_SECTION({ kNvramIndex = "0x9da5b0"; });
+  TPM1_SECTION({ nvram_index = "0x20000004"; });
+  TPM2_SECTION({
+    nvram_index = "0x9da5b0";
+    is_tpm2 = true;
+  });
   OTHER_TPM_SECTION({
     LOG(ERROR) << "Unsupported TPM platform.";
-    kNvramIndex = "0x9da5b0";
+    nvram_index = "0x9da5b0";
   });
   TPM_SELECT_END;
 
-  std::string index = "--index=" + std::string(kNvramIndex);
+  std::string index = "--index=" + std::string(nvram_index);
+  bool tpm2_space_verified = false;
+  if (is_tpm2) {
+    std::string info_output;
+    if (!platform_->GetAppOutputAndError(
+            {"tpm_manager_client", "get_space_info", index}, &info_output)) {
+      LOG(WARNING) << "Failed to query lockbox nvram space info: "
+                   << info_output;
+      return;
+    }
+    if (info_output.find("NVRAM_RESULT_SUCCESS") != std::string::npos) {
+      // Install-attributes lockbox must be created under the owner hierarchy,
+      // not the platform hierarchy.
+      if (info_output.find("NVRAM_PLATFORM_CREATE") != std::string::npos) {
+        LOG(ERROR) << "Lockbox nvram space has NVRAM_PLATFORM_CREATE set; "
+                   << "refusing to populate nvram file.";
+        return;
+      }
+      tpm2_space_verified = true;
+#if USE_TPM_INSECURE_FALLBACK
+    } else if (info_output.find("NVRAM_RESULT_OPERATION_DISABLED") !=
+               std::string::npos) {
+      // TPM 2.0 is present in sysfs but disallowed by tpm_manager (e.g.
+      // non-allowlisted or disabled TPM on Flex). Fall through to read_space
+      // so tpm_manager_client writes the 0-byte sentinel expected by
+      // CreateLockboxCache().
+      LOG(INFO) << "Lockbox nvram operations disabled; falling through to "
+                   "read_space: "
+                << info_output;
+#endif
+    } else {
+      LOG(INFO) << "Lockbox nvram space info not available: " << info_output;
+      return;
+    }
+  }
+
   std::string file = "--file=" + lockbox_nvram_file_path_.value();
   std::string output;
   if (!platform_->GetAppOutputAndError(
           {"tpm_manager_client", "read_space", index, file}, &output)) {
     LOG(WARNING) << "Failed to read nvram contents from nvram index: "
                  << output;
+    if (tpm2_space_verified) {
+      RemoveNvramFile();
+    }
+    return;
+  }
+
+  if (tpm2_space_verified &&
+      output.find("NVRAM_RESULT_SUCCESS") == std::string::npos) {
+    LOG(WARNING) << "Failed to read lockbox nvram space: " << output;
+    RemoveNvramFile();
   }
 }
 

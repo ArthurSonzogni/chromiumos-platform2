@@ -13,6 +13,7 @@
 #include <brillo/files/file_util.h>
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
+#include <libhwsec-foundation/tpm/tpm_version.h>
 
 #include "cryptohome/lockbox_cache_manager/mock_platform.h"
 
@@ -31,6 +32,20 @@ bool CreateFile(const base::FilePath& file_path, std::string_view content) {
   }
   return base::WriteFile(file_path, content);
 }
+
+#if USE_TPM_DYNAMIC
+class ScopedTpmVersionForTesting {
+ public:
+  explicit ScopedTpmVersionForTesting(hwsec_foundation::tpm::TPMVer ver)
+      : prev_(hwsec_foundation::tpm::RuntimeTPMVer()) {
+    hwsec_foundation::tpm::RuntimeTPMVer(ver);
+  }
+  ~ScopedTpmVersionForTesting() { hwsec_foundation::tpm::RuntimeTPMVer(prev_); }
+
+ private:
+  hwsec_foundation::tpm::TPMVer prev_;
+};
+#endif
 }  // namespace
 
 class LockboxCacheManagerTest : public ::testing::Test {
@@ -47,6 +62,34 @@ class LockboxCacheManagerTest : public ::testing::Test {
   }
 
  protected:
+#if USE_TPM_DYNAMIC
+  void ExpectPopulateLockboxNvramFileTpm2Success() {
+    EXPECT_CALL(
+        *platform_,
+        GetAppOutputAndError(
+            testing::ElementsAre("tpm_manager_client", "get_space_info", _), _))
+        .WillOnce(::testing::DoAll(
+            ::testing::SetArgPointee<1>(
+                "Message Reply: [tpm_manager.GetSpaceInfoReply] {\n"
+                "  result: NVRAM_RESULT_SUCCESS\n"
+                "  attributes: {\n"
+                "    NVRAM_PERSISTENT_WRITE_LOCK\n"
+                "  }\n"
+                "}\n"),
+            Return(true)));
+    EXPECT_CALL(
+        *platform_,
+        GetAppOutputAndError(
+            testing::ElementsAre("tpm_manager_client", "read_space", _, _), _))
+        .WillOnce(::testing::DoAll(
+            ::testing::SetArgPointee<1>(
+                "Message Reply: [tpm_manager.ReadSpaceReply] {\n"
+                "  result: NVRAM_RESULT_SUCCESS\n"
+                "}\n"),
+            Return(true)));
+  }
+#endif
+
   std::unique_ptr<LockboxCacheManager> manager_;
   StrictMock<MockPlatform>* platform_;
   base::FilePath base_dir_;
@@ -105,11 +148,8 @@ TEST_F(LockboxCacheManagerTest, RunSucceedsWithLegacyDirectoryPlanted) {
   ASSERT_TRUE(CreateFile(manager_->GetLockboxNvramFilePath(), "nvram"));
 
 #if USE_TPM_DYNAMIC
-  EXPECT_CALL(
-      *platform_,
-      GetAppOutputAndError(
-          testing::ElementsAre("tpm_manager_client", "read_space", _, _), _))
-      .WillOnce(Return(true));
+  ScopedTpmVersionForTesting scoped_tpm(hwsec_foundation::tpm::TPMVer::kTPM2);
+  ExpectPopulateLockboxNvramFileTpm2Success();
 #else
   EXPECT_CALL(*platform_,
               IsOwnedByRoot(manager_->GetLockboxNvramFilePath().value()))
@@ -133,11 +173,8 @@ TEST_F(LockboxCacheManagerTest, RunContinuesOnMigrationFailure) {
   ASSERT_TRUE(CreateFile(manager_->GetLockboxNvramFilePath(), "nvram"));
 
 #if USE_TPM_DYNAMIC
-  EXPECT_CALL(
-      *platform_,
-      GetAppOutputAndError(
-          testing::ElementsAre("tpm_manager_client", "read_space", _, _), _))
-      .WillOnce(Return(true));
+  ScopedTpmVersionForTesting scoped_tpm(hwsec_foundation::tpm::TPMVer::kTPM2);
+  ExpectPopulateLockboxNvramFileTpm2Success();
 #else
   EXPECT_CALL(*platform_,
               IsOwnedByRoot(manager_->GetLockboxNvramFilePath().value()))
@@ -178,6 +215,207 @@ TEST_F(LockboxCacheManagerTest, LockboxCacheCreationSuccessTpmDynamic) {
   // First install, no nvram contents
   ASSERT_TRUE(brillo::DeleteFile(manager_->GetLockboxNvramFilePath()));
   EXPECT_TRUE(manager_->CreateLockboxCache());
+}
+
+TEST_F(LockboxCacheManagerTest, PopulateLockboxNvramFileTpm2ValidSpace) {
+  ScopedTpmVersionForTesting scoped_tpm(hwsec_foundation::tpm::TPMVer::kTPM2);
+  std::vector<std::string> info_argv = {"tpm_manager_client", "get_space_info",
+                                        "--index=0x9da5b0"};
+  std::vector<std::string> read_argv = {
+      "tpm_manager_client", "read_space", "--index=0x9da5b0",
+      "--file=" + manager_->GetLockboxNvramFilePath().value()};
+  EXPECT_CALL(*platform_, GetAppOutputAndError(info_argv, _))
+      .WillOnce(::testing::DoAll(
+          ::testing::SetArgPointee<1>(
+              "Message Reply: [tpm_manager.GetSpaceInfoReply] {\n"
+              "  result: NVRAM_RESULT_SUCCESS\n"
+              "  attributes: {\n"
+              "    NVRAM_PERSISTENT_WRITE_LOCK\n"
+              "  }\n"
+              "}\n"),
+          Return(true)));
+  EXPECT_CALL(*platform_, GetAppOutputAndError(read_argv, _))
+      .WillOnce([this](const std::vector<std::string>&, std::string* output) {
+        EXPECT_TRUE(CreateFile(manager_->GetLockboxNvramFilePath(), "nvram"));
+        *output =
+            "Message Reply: [tpm_manager.ReadSpaceReply] {\n"
+            "  result: NVRAM_RESULT_SUCCESS\n"
+            "  data: 6E7672616D\n"
+            "}\n";
+        return true;
+      });
+
+  manager_->PopulateLockboxNvramFile();
+  EXPECT_TRUE(base::PathExists(manager_->GetLockboxNvramFilePath()));
+}
+
+TEST_F(LockboxCacheManagerTest, PopulateLockboxNvramFileTpm2OperationDisabled) {
+  ScopedTpmVersionForTesting scoped_tpm(hwsec_foundation::tpm::TPMVer::kTPM2);
+  std::vector<std::string> info_argv = {"tpm_manager_client", "get_space_info",
+                                        "--index=0x9da5b0"};
+  EXPECT_CALL(*platform_, GetAppOutputAndError(info_argv, _))
+      .WillOnce(::testing::DoAll(
+          ::testing::SetArgPointee<1>(
+              "Message Reply: [tpm_manager.GetSpaceInfoReply] {\n"
+              "  result: NVRAM_RESULT_OPERATION_DISABLED\n"
+              "  attributes: {}\n"
+              "}\n"),
+          Return(true)));
+#if USE_TPM_INSECURE_FALLBACK
+  std::vector<std::string> read_argv = {
+      "tpm_manager_client", "read_space", "--index=0x9da5b0",
+      "--file=" + manager_->GetLockboxNvramFilePath().value()};
+  EXPECT_CALL(*platform_, GetAppOutputAndError(read_argv, _))
+      .WillOnce([this](const std::vector<std::string>&, std::string* output) {
+        EXPECT_TRUE(CreateFile(manager_->GetLockboxNvramFilePath(), ""));
+        *output =
+            "Message Reply: [tpm_manager.ReadSpaceReply] {\n"
+            "  result: NVRAM_RESULT_OPERATION_DISABLED\n"
+            "}\n";
+        return true;
+      });
+
+  manager_->PopulateLockboxNvramFile();
+  EXPECT_TRUE(base::PathExists(manager_->GetLockboxNvramFilePath()));
+  EXPECT_EQ(base::GetFileSize(manager_->GetLockboxNvramFilePath()).value_or(-1),
+            0);
+#else
+  manager_->PopulateLockboxNvramFile();
+  EXPECT_FALSE(base::PathExists(manager_->GetLockboxNvramFilePath()));
+#endif
+}
+
+TEST_F(LockboxCacheManagerTest,
+       PopulateLockboxNvramFileTpm2DeletesFileOnReadSpaceError) {
+  ScopedTpmVersionForTesting scoped_tpm(hwsec_foundation::tpm::TPMVer::kTPM2);
+  std::vector<std::string> info_argv = {"tpm_manager_client", "get_space_info",
+                                        "--index=0x9da5b0"};
+  std::vector<std::string> read_argv = {
+      "tpm_manager_client", "read_space", "--index=0x9da5b0",
+      "--file=" + manager_->GetLockboxNvramFilePath().value()};
+  EXPECT_CALL(*platform_, GetAppOutputAndError(info_argv, _))
+      .WillOnce(::testing::DoAll(
+          ::testing::SetArgPointee<1>(
+              "Message Reply: [tpm_manager.GetSpaceInfoReply] {\n"
+              "  result: NVRAM_RESULT_SUCCESS\n"
+              "  attributes: {\n"
+              "    NVRAM_PERSISTENT_WRITE_LOCK\n"
+              "  }\n"
+              "}\n"),
+          Return(true)));
+  EXPECT_CALL(*platform_, GetAppOutputAndError(read_argv, _))
+      .WillOnce([this](const std::vector<std::string>&, std::string* output) {
+        EXPECT_TRUE(CreateFile(manager_->GetLockboxNvramFilePath(), ""));
+        *output =
+            "Message Reply: [tpm_manager.ReadSpaceReply] {\n"
+            "  result: NVRAM_RESULT_DEVICE_ERROR\n"
+            "}\n";
+        return true;
+      });
+
+  manager_->PopulateLockboxNvramFile();
+  EXPECT_FALSE(base::PathExists(manager_->GetLockboxNvramFilePath()));
+}
+
+TEST_F(LockboxCacheManagerTest,
+       PopulateLockboxNvramFileTpm2DeletesFileOnReadSpaceCommandFailure) {
+  ScopedTpmVersionForTesting scoped_tpm(hwsec_foundation::tpm::TPMVer::kTPM2);
+  std::vector<std::string> info_argv = {"tpm_manager_client", "get_space_info",
+                                        "--index=0x9da5b0"};
+  std::vector<std::string> read_argv = {
+      "tpm_manager_client", "read_space", "--index=0x9da5b0",
+      "--file=" + manager_->GetLockboxNvramFilePath().value()};
+  EXPECT_CALL(*platform_, GetAppOutputAndError(info_argv, _))
+      .WillOnce(::testing::DoAll(
+          ::testing::SetArgPointee<1>(
+              "Message Reply: [tpm_manager.GetSpaceInfoReply] {\n"
+              "  result: NVRAM_RESULT_SUCCESS\n"
+              "  attributes: {\n"
+              "    NVRAM_PERSISTENT_WRITE_LOCK\n"
+              "  }\n"
+              "}\n"),
+          Return(true)));
+  EXPECT_CALL(*platform_, GetAppOutputAndError(read_argv, _))
+      .WillOnce([this](const std::vector<std::string>&, std::string*) {
+        EXPECT_TRUE(CreateFile(manager_->GetLockboxNvramFilePath(), ""));
+        return false;
+      });
+
+  manager_->PopulateLockboxNvramFile();
+  EXPECT_FALSE(base::PathExists(manager_->GetLockboxNvramFilePath()));
+}
+
+TEST_F(LockboxCacheManagerTest,
+       PopulateLockboxNvramFileTpm2RejectsPlatformCreate) {
+  ScopedTpmVersionForTesting scoped_tpm(hwsec_foundation::tpm::TPMVer::kTPM2);
+  std::vector<std::string> info_argv = {"tpm_manager_client", "get_space_info",
+                                        "--index=0x9da5b0"};
+  EXPECT_CALL(*platform_, GetAppOutputAndError(info_argv, _))
+      .WillOnce(::testing::DoAll(
+          ::testing::SetArgPointee<1>(
+              "Message Reply: [tpm_manager.GetSpaceInfoReply] {\n"
+              "  result: NVRAM_RESULT_SUCCESS\n"
+              "  attributes: {\n"
+              "    NVRAM_PERSISTENT_WRITE_LOCK,\n"
+              "    NVRAM_PLATFORM_CREATE\n"
+              "  }\n"
+              "}\n"),
+          Return(true)));
+
+  manager_->PopulateLockboxNvramFile();
+  EXPECT_FALSE(base::PathExists(manager_->GetLockboxNvramFilePath()));
+}
+
+TEST_F(LockboxCacheManagerTest,
+       PopulateLockboxNvramFileTpm2RejectsGetSpaceInfoError) {
+  ScopedTpmVersionForTesting scoped_tpm(hwsec_foundation::tpm::TPMVer::kTPM2);
+  std::vector<std::string> info_argv = {"tpm_manager_client", "get_space_info",
+                                        "--index=0x9da5b0"};
+  EXPECT_CALL(*platform_, GetAppOutputAndError(info_argv, _))
+      .WillOnce(::testing::DoAll(
+          ::testing::SetArgPointee<1>(
+              "Message Reply: [tpm_manager.GetSpaceInfoReply] {\n"
+              "  result: NVRAM_RESULT_SPACE_DOES_NOT_EXIST\n"
+              "  attributes: {}\n"
+              "}\n"),
+          Return(true)));
+
+  manager_->PopulateLockboxNvramFile();
+  EXPECT_FALSE(base::PathExists(manager_->GetLockboxNvramFilePath()));
+}
+
+TEST_F(LockboxCacheManagerTest,
+       PopulateLockboxNvramFileTpm2RejectsCommandFailure) {
+  ScopedTpmVersionForTesting scoped_tpm(hwsec_foundation::tpm::TPMVer::kTPM2);
+  std::vector<std::string> info_argv = {"tpm_manager_client", "get_space_info",
+                                        "--index=0x9da5b0"};
+  EXPECT_CALL(*platform_, GetAppOutputAndError(info_argv, _))
+      .WillOnce(Return(false));
+
+  manager_->PopulateLockboxNvramFile();
+  EXPECT_FALSE(base::PathExists(manager_->GetLockboxNvramFilePath()));
+}
+
+TEST_F(LockboxCacheManagerTest, PopulateLockboxNvramFileTpm1SkipsSpaceInfo) {
+  ScopedTpmVersionForTesting scoped_tpm(hwsec_foundation::tpm::TPMVer::kTPM1);
+  std::vector<std::string> read_argv = {
+      "tpm_manager_client", "read_space", "--index=0x20000004",
+      "--file=" + manager_->GetLockboxNvramFilePath().value()};
+  EXPECT_CALL(*platform_, GetAppOutputAndError(read_argv, _))
+      .WillOnce(Return(true));
+
+  manager_->PopulateLockboxNvramFile();
+}
+
+TEST_F(LockboxCacheManagerTest, PopulateLockboxNvramFileNoTpmSkipsSpaceInfo) {
+  ScopedTpmVersionForTesting scoped_tpm(hwsec_foundation::tpm::TPMVer::kNoTPM);
+  std::vector<std::string> read_argv = {
+      "tpm_manager_client", "read_space", "--index=0x9da5b0",
+      "--file=" + manager_->GetLockboxNvramFilePath().value()};
+  EXPECT_CALL(*platform_, GetAppOutputAndError(read_argv, _))
+      .WillOnce(Return(true));
+
+  manager_->PopulateLockboxNvramFile();
 }
 
 #else

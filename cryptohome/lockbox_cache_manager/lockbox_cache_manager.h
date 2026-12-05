@@ -52,6 +52,7 @@ class LockboxCacheManager {
 
  private:
   void InvokeLockboxCacheTool();
+  void RemoveNvramFile();
   std::unique_ptr<Metrics> metrics_;
   std::unique_ptr<Platform> platform_;
   const base::FilePath root_;  // root dir for fs.
