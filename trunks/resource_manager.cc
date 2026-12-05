@@ -281,12 +281,22 @@ std::string ResourceManager::ProcessCommand(const std::string& command,
 void ResourceManager::Suspend() {
   VLOG(1) << __func__ << " (state = " << static_cast<int>(suspend_state_)
           << ").";
+  suspended_timestamp_ = base::TimeTicks::Now();
+  suspend_state_ = SuspendState::kBlockingCommands;
+  SaveAllContexts();
+  LOG(INFO) << "Finished saving contexts.";
+}
+
+void ResourceManager::DarkResume() {
+  VLOG(1) << __func__ << " (state = " << static_cast<int>(suspend_state_)
+          << ").";
   if (suspend_state_ == SuspendState::kNoSuspend) {
-    suspended_timestamp_ = base::TimeTicks::Now();
-    suspend_state_ = SuspendState::kBlockingCommands;
+    // We missed the start of the suspend request; save any loaded objects now
+    // so the TPM is ready for the suspend that ends the dark resume.
     SaveAllContexts();
     LOG(INFO) << "Finished saving contexts.";
   }
+  suspend_state_ = SuspendState::kSavingAfterCommand;
 }
 
 void ResourceManager::Resume() {

@@ -18,6 +18,7 @@ class MockResourceManager : public ResourceManager {
       : ResourceManager(factory, next_transceiver) {}
 
   MOCK_METHOD0(Suspend, void());
+  MOCK_METHOD0(DarkResume, void());
   MOCK_METHOD0(Resume, void());
 };
 

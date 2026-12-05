@@ -310,6 +310,28 @@ TEST_F(PowerManagerTest, SuspendWithoutResumeSignalConnected) {
   CheckSuspendReadiness();
 }
 
+TEST_F(PowerManagerTest, DarkResume) {
+  // DarkSuspendImminent means that the system has woken up into dark resume.
+  // The resource manager is told so, and no SuspendReadinessInfo is sent.
+  NormalStart();
+  EXPECT_CALL(proxy_, HandleSuspendReadinessAsync(_, _, _, _)).Times(0);
+  EXPECT_CALL(resource_manager_, Suspend()).Times(0);
+  EXPECT_CALL(resource_manager_, DarkResume()).Times(1);
+  SendSuspendImminent(kSomeSuspendId, /*dark=*/true);
+}
+
+TEST_F(PowerManagerTest, DarkResumeWithoutResumeSignalConnected) {
+  // Don't touch resource manager if there is no signal to initiate resume.
+  Init();
+  SetSuspendDelay();
+  ConnectSignal(&suspend_done_, false);
+  ConnectSignal(&suspend_imminent_);
+  ConnectSignal(&dark_suspend_imminent_);
+  ServiceAvailable();
+  EXPECT_CALL(resource_manager_, DarkResume()).Times(0);
+  SendSuspendImminent(kSomeSuspendId, /*dark=*/true);
+}
+
 TEST_F(PowerManagerTest, SuspendWithoutSuspendDelay) {
   // IF all signals are connected but SuspendDelay is not registered, still
   // suspend resource manager on SuspendImminent, just don't send

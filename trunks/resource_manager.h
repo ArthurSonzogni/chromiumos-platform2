@@ -82,6 +82,14 @@ class ResourceManager : public CommandTransceiver {
   // after each command until Resume().
   virtual void Suspend();
 
+  // Handles the system waking up into dark resume in the middle of a suspend
+  // request: stops blocking commands, so that clients can use the TPM during
+  // the dark resume. The suspend request stays in progress: the system
+  // suspends again when the dark resume is over, and powerd sends no signal
+  // before that. So all objects are still saved and flushed after each command
+  // until Resume().
+  virtual void DarkResume();
+
   // Handles the end of a suspend request: the system has fully resumed or the
   // request was aborted.
   virtual void Resume();
@@ -164,7 +172,8 @@ class ResourceManager : public CommandTransceiver {
     // Not suspended; commands run normally and objects stay loaded.
     kNoSuspend,
     // Suspend() was called; commands with handles are blocked until
-    // |max_suspend_duration_| has passed or Resume() is called.
+    // |max_suspend_duration_| has passed, DarkResume() is called, or Resume()
+    // is called.
     kBlockingCommands,
     // A suspend request is still in progress after command blocking ended;
     // commands are let through, and all loaded objects are saved and flushed

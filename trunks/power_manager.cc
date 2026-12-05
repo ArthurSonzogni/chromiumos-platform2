@@ -94,17 +94,19 @@ void PowerManager::RegisterSignalHandlers() {
   //
   // So no signal marks the last moment before the kernel suspends, and
   // ResourceManager does not rely on one: from Suspend() until Resume() it
-  // keeps the TPM ready for a suspend at any time. Handling
-  // DarkSuspendImminent like SuspendImminent only covers a missed
-  // SuspendImminent: Suspend() does nothing while a suspend request is
-  // already in progress.
+  // keeps the TPM ready for a suspend at any time. That is why
+  // DarkSuspendImminent is handled as a (temporary) resume: commands are let
+  // through from then on, and nothing needs to happen when the dark resume
+  // ends.
   auto suspend_signal_handler =
       base::BindRepeating(&PowerManager::OnSuspend, ThisForBind());
   auto suspend_signal_connect =
       base::BindRepeating(&PowerManager::OnSignalConnect, ThisForBind());
   proxy_->RegisterSuspendImminentSignalHandler(suspend_signal_handler,
                                                suspend_signal_connect);
-  proxy_->RegisterDarkSuspendImminentSignalHandler(suspend_signal_handler,
+  auto dark_resume_signal_handler =
+      base::BindRepeating(&PowerManager::OnDarkResume, ThisForBind());
+  proxy_->RegisterDarkSuspendImminentSignalHandler(dark_resume_signal_handler,
                                                    suspend_signal_connect);
 }
 
@@ -235,6 +237,33 @@ void PowerManager::OnSuspend(const std::vector<uint8_t>& serialized_proto) {
                           std::string("SuspendReadinessInfo"));
   proxy_->HandleSuspendReadinessAsync(serialized_request, success_callback,
                                       error_callback);
+}
+
+void PowerManager::OnDarkResume(const std::vector<uint8_t>& serialized_proto) {
+  power_manager::SuspendImminent signal;
+  if (!DeserializeProto(serialized_proto, &signal)) {
+    LOG(WARNING) << "Failed to parse DarkSuspendImminent signal.";
+    return;
+  }
+  VLOG(1) << "DarkSuspendImminent(" << signal.suspend_id() << ")";
+  if (!suspend_allowed_) {
+    LOG(WARNING) << "Suspend handling is not allowed.";
+  } else if (resource_manager_) {
+    base::WaitableEvent event(base::WaitableEvent::ResetPolicy::MANUAL,
+                              base::WaitableEvent::InitialState::NOT_SIGNALED);
+    task_runner_->PostNonNestableTask(
+        FROM_HERE,
+        base::BindOnce(
+            [](ResourceManager* resource_manager, base::WaitableEvent* event) {
+              resource_manager->DarkResume();
+              event->Signal();
+            },
+            base::Unretained(resource_manager_), &event));
+    event.Wait();
+  }
+  // No readiness to report: powerd does not wait for us before it suspends
+  // again, because we do not register a dark suspend delay. We do not need
+  // one: the TPM is ready for a suspend after every command.
 }
 
 void PowerManager::OnResumeConnect(const std::string& interface_name,

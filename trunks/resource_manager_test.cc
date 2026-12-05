@@ -1530,6 +1530,88 @@ TEST_F(ResourceManagerTest, SuspendOverdueSavesObjectsAfterEachCommand) {
   EXPECT_EQ(response, resource_manager_.SendCommandAndWait(command));
 }
 
+TEST_F(ResourceManagerTest, DarkResumeStopsBlockingCommands) {
+  CommandResponsePair output_handles =
+      CreateCommandResponsePair("with output handles", TPM_CC_HashSequenceStart,
+                                kNoHandles, {kArbitraryObjectHandle});
+
+  // After Suspend, commands with handles are blocked.
+  resource_manager_.set_max_suspend_duration(base::Days(10));
+  resource_manager_.Suspend();
+  EXPECT_CALL(transceiver_, SendCommandAndWait(output_handles.command))
+      .Times(0);
+  EXPECT_FALSE(CommandReturnsSuccess(output_handles.command));
+  testing::Mock::VerifyAndClearExpectations(&transceiver_);
+
+  // After DarkResume, they are let through, and the objects that they load
+  // are saved and flushed: the system can suspend again at any time.
+  resource_manager_.DarkResume();
+  EXPECT_CALL(transceiver_, SendCommandAndWait(output_handles.command))
+      .WillOnce(Return(output_handles.response));
+  EXPECT_CALL(tpm_, ContextSaveSync(kArbitraryObjectHandle, _, _, _))
+      .WillOnce(Return(TPM_RC_SUCCESS));
+  EXPECT_CALL(tpm_, FlushContextSync(kArbitraryObjectHandle, _))
+      .WillOnce(Return(TPM_RC_SUCCESS));
+  EXPECT_TRUE(CommandReturnsSuccess(output_handles.command));
+  testing::Mock::VerifyAndClearExpectations(&transceiver_);
+  testing::Mock::VerifyAndClearExpectations(&tpm_);
+
+  // After Resume, objects stay loaded.
+  resource_manager_.Resume();
+  EXPECT_CALL(transceiver_, SendCommandAndWait(output_handles.command))
+      .WillOnce(Return(output_handles.response));
+  EXPECT_TRUE(CommandReturnsSuccess(output_handles.command));
+}
+
+TEST_F(ResourceManagerTest, DarkResumeWithoutSuspendSavesObjects) {
+  // DarkResume without Suspend before it: the start of the suspend request was
+  // missed. Loaded objects are saved, commands are not blocked, and new
+  // objects are still saved and flushed after each command.
+  TPM_HANDLE tpm_handle = kArbitraryObjectHandle;
+  LoadHandle(tpm_handle);
+  EXPECT_CALL(tpm_, ContextSaveSync(tpm_handle, _, _, _))
+      .WillOnce(Return(TPM_RC_SUCCESS));
+  EXPECT_CALL(tpm_, FlushContextSync(tpm_handle, _))
+      .WillOnce(Return(TPM_RC_SUCCESS));
+  resource_manager_.set_max_suspend_duration(base::Days(10));
+  resource_manager_.DarkResume();
+  testing::Mock::VerifyAndClearExpectations(&tpm_);
+
+  TPM_HANDLE new_tpm_handle = kArbitraryObjectHandle + 1;
+  EXPECT_CALL(tpm_, ContextSaveSync(new_tpm_handle, _, _, _))
+      .WillOnce(Return(TPM_RC_SUCCESS));
+  EXPECT_CALL(tpm_, FlushContextSync(new_tpm_handle, _))
+      .WillOnce(Return(TPM_RC_SUCCESS));
+  LoadHandle(new_tpm_handle);
+}
+
+TEST_F(ResourceManagerTest, SuspendAfterDarkResumeReblocksCommands) {
+  // If SuspendDone is missed after DarkResume (or an overdue suspend), a new
+  // Suspend() must re-arm command blocking for the new suspend request.
+  CommandResponsePair output_handles =
+      CreateCommandResponsePair("with output handles", TPM_CC_HashSequenceStart,
+                                kNoHandles, {kArbitraryObjectHandle});
+  resource_manager_.set_max_suspend_duration(base::Days(10));
+  resource_manager_.Suspend();
+  resource_manager_.DarkResume();
+
+  EXPECT_CALL(transceiver_, SendCommandAndWait(output_handles.command))
+      .WillOnce(Return(output_handles.response));
+  EXPECT_CALL(tpm_, ContextSaveSync(kArbitraryObjectHandle, _, _, _))
+      .WillOnce(Return(TPM_RC_SUCCESS));
+  EXPECT_CALL(tpm_, FlushContextSync(kArbitraryObjectHandle, _))
+      .WillOnce(Return(TPM_RC_SUCCESS));
+  EXPECT_TRUE(CommandReturnsSuccess(output_handles.command));
+  testing::Mock::VerifyAndClearExpectations(&transceiver_);
+  testing::Mock::VerifyAndClearExpectations(&tpm_);
+
+  // A new Suspend() without an intervening Resume() blocks commands again.
+  resource_manager_.Suspend();
+  EXPECT_CALL(transceiver_, SendCommandAndWait(output_handles.command))
+      .Times(0);
+  EXPECT_FALSE(CommandReturnsSuccess(output_handles.command));
+}
+
 TEST_F(ResourceManagerTest, ResponseErrorPropogatedNoHandles) {
   std::string command = CreateCommand(TPM_CC_Startup, kNoHandles,
                                       kNoAuthorization, kNoParameters);

@@ -55,7 +55,8 @@ class PowerManager {
   void TearDown();
 
  private:
-  // Registers signal handlers for *SuspendImminent and SuspendDone.
+  // Registers signal handlers for SuspendImminent, DarkSuspendImminent and
+  // SuspendDone.
   void RegisterSignalHandlers();
 
   // Called when powerd service becomes available on D-Bus.
@@ -72,11 +73,14 @@ class PowerManager {
   // Called when SuspendDone signal is received.
   // |serialized_proto| contains the serialized signal payload.
   void OnResume(const std::vector<uint8_t>& serialized_proto);
-  // Called when SuspendImminent or DarkSuspendImminent signal is received.
-  // Note that DarkSuspendImminent is emitted at the start of a dark resume,
-  // not right before the suspend that ends it.
+  // Called when SuspendImminent signal is received.
   // |serialized_proto| contains the serialized signal payload.
   void OnSuspend(const std::vector<uint8_t>& serialized_proto);
+  // Called when DarkSuspendImminent signal is received. That is when the
+  // system has just woken up into dark resume, not right before it suspends
+  // again.
+  // |serialized_proto| contains the serialized signal payload.
+  void OnDarkResume(const std::vector<uint8_t>& serialized_proto);
 
   // Called when SuspendDone signal handler is connected with
   // |interface_name| and |signal_name| identifying the signal and
