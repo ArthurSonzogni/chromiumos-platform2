@@ -39,11 +39,7 @@ CameraHal::CameraHal()
       callbacks_(nullptr) {}
 
 CameraHal::~CameraHal() {
-  auto return_val = Future<void>::Create(nullptr);
-  mojo::core::GetIOTaskRunner()->PostTask(
-      FROM_HERE, base::BindOnce(&CameraHal::DestroyOnIpcThread,
-                                base::Unretained(this), return_val));
-  return_val->Wait();
+  Shutdown();
 }
 
 CameraHal& CameraHal::GetInstance() {
@@ -151,7 +147,21 @@ void CameraHal::SetUp(CameraMojoChannelManagerToken* token) {
 }
 
 void CameraHal::TearDown() {
+  Shutdown();
   mojo_manager_token_ = nullptr;
+}
+
+void CameraHal::Shutdown() {
+  if (!initialized_.IsSet() || torn_down_.IsSet()) {
+    return;
+  }
+  torn_down_.Set();
+  callbacks_set_.Signal();
+  auto return_val = Future<void>::Create(nullptr);
+  mojo::core::GetIOTaskRunner()->PostTask(
+      FROM_HERE, base::BindOnce(&CameraHal::DestroyOnIpcThread,
+                                base::Unretained(this), return_val));
+  return_val->Wait();
 }
 
 void CameraHal::InitOnIpcThread(scoped_refptr<Future<int>> return_val) {
@@ -198,19 +208,23 @@ void CameraHal::OnNameOwnerChanged(const std::string& old_owner,
 
   bool was_available = service_available_;
   service_available_ = true;
-  if (!was_available || !old_owner.empty() || !detector_.is_bound()) {
+  if (!old_owner.empty()) {
     bootstrap_retry_timer_.Stop();
     bootstrap_retry_delay_ = kInitialBootstrapRetryDelay;
-    if (detector_.is_bound()) {
-      DisconnectOnIpcThread();
-    }
+    DisconnectOnIpcThread();
+    BootstrapMojoOnIpcThread();
+  } else if (!was_available ||
+             (!detector_.is_bound() && !bootstrap_in_progress_)) {
+    bootstrap_retry_timer_.Stop();
+    bootstrap_retry_delay_ = kInitialBootstrapRetryDelay;
     BootstrapMojoOnIpcThread();
   }
 }
 
 void CameraHal::BootstrapMojoOnIpcThread() {
   bootstrap_retry_timer_.Stop();
-  if (!proxy_ || detector_.is_bound()) {
+  if (!proxy_ || !service_available_ || detector_.is_bound() ||
+      bootstrap_in_progress_) {
     return;
   }
 
@@ -218,11 +232,24 @@ void CameraHal::BootstrapMojoOnIpcThread() {
   base::ScopedFD handle =
       channel.TakeRemoteEndpoint().TakePlatformHandle().TakeFD();
 
-  brillo::ErrorPtr error;
-  if (!proxy_->BootstrapMojoConnection(handle, &error)) {
-    LOGF(ERROR) << "Failed to send handle over DBus: "
-                << (error ? error->GetMessage() : "unknown error");
-    ScheduleBootstrapRetryOnIpcThread();
+  bootstrap_in_progress_ = true;
+  const uint64_t generation = bootstrap_generation_;
+  proxy_->BootstrapMojoConnectionAsync(
+      handle,
+      base::BindOnce(&CameraHal::OnBootstrapMojoSuccess,
+                     weak_ptr_factory_.GetWeakPtr(), generation,
+                     std::move(channel)),
+      base::BindOnce(&CameraHal::OnBootstrapMojoError,
+                     weak_ptr_factory_.GetWeakPtr(), generation));
+}
+
+void CameraHal::OnBootstrapMojoSuccess(uint64_t generation,
+                                       mojo::PlatformChannel channel) {
+  if (generation != bootstrap_generation_) {
+    return;
+  }
+  bootstrap_in_progress_ = false;
+  if (!service_available_ || !proxy_ || detector_.is_bound()) {
     return;
   }
 
@@ -240,21 +267,34 @@ void CameraHal::BootstrapMojoOnIpcThread() {
 
   detector_.Bind(
       mojo::PendingRemote<mojom::IpCameraDetector>(std::move(pipe), 0u));
-  detector_.set_disconnect_handler(
-      base::BindOnce(&CameraHal::OnConnectionError, base::Unretained(this)));
+  detector_.set_disconnect_handler(base::BindOnce(
+      &CameraHal::OnConnectionError, weak_ptr_factory_.GetWeakPtr()));
 
   mojo::PendingRemote<IpCameraConnectionListener> listener =
       receiver_.BindNewPipeAndPassRemote();
-  receiver_.set_disconnect_handler(
-      base::BindOnce(&CameraHal::OnConnectionError, base::Unretained(this)));
+  receiver_.set_disconnect_handler(base::BindOnce(
+      &CameraHal::OnConnectionError, weak_ptr_factory_.GetWeakPtr()));
 
   detector_->RegisterConnectionListener(std::move(listener));
   LOGF(INFO) << "Connected to IP peripheral server";
 }
 
+void CameraHal::OnBootstrapMojoError(uint64_t generation,
+                                     brillo::Error* error) {
+  if (generation != bootstrap_generation_) {
+    return;
+  }
+  bootstrap_in_progress_ = false;
+  LOGF(ERROR) << "Failed to send handle over DBus: "
+              << (error ? error->GetMessage() : "unknown error");
+  if (service_available_) {
+    ScheduleBootstrapRetryOnIpcThread();
+  }
+}
+
 void CameraHal::ScheduleBootstrapRetryOnIpcThread() {
-  if (!service_available_ || detector_.is_bound() || !proxy_ ||
-      bootstrap_retry_timer_.IsRunning()) {
+  if (!service_available_ || detector_.is_bound() || bootstrap_in_progress_ ||
+      !proxy_ || bootstrap_retry_timer_.IsRunning()) {
     return;
   }
 
@@ -269,6 +309,8 @@ void CameraHal::ScheduleBootstrapRetryOnIpcThread() {
 }
 
 void CameraHal::DisconnectOnIpcThread() {
+  ++bootstrap_generation_;
+  bootstrap_in_progress_ = false;
   receiver_.reset();
   detector_.reset();
 
@@ -295,6 +337,8 @@ void CameraHal::DisconnectOnIpcThread() {
 
 void CameraHal::DestroyOnIpcThread(scoped_refptr<Future<void>> return_val) {
   weak_ptr_factory_.InvalidateWeakPtrs();
+  ++bootstrap_generation_;
+  bootstrap_in_progress_ = false;
   bootstrap_retry_timer_.Stop();
   service_available_ = false;
   receiver_.reset();
@@ -342,8 +386,10 @@ void CameraHal::OnDeviceConnected(
   }
 
   callbacks_set_.Wait();
-  callbacks_->camera_device_status_change(callbacks_, id,
-                                          CAMERA_DEVICE_STATUS_PRESENT);
+  if (callbacks_) {
+    callbacks_->camera_device_status_change(callbacks_, id,
+                                            CAMERA_DEVICE_STATUS_PRESENT);
+  }
 }
 
 void CameraHal::OnDeviceDisconnected(const std::string& ip) {
@@ -369,8 +415,10 @@ void CameraHal::OnDeviceDisconnected(const std::string& ip) {
     }
   }
 
-  callbacks_->camera_device_status_change(callbacks_, id,
-                                          CAMERA_DEVICE_STATUS_NOT_PRESENT);
+  if (callbacks_) {
+    callbacks_->camera_device_status_change(callbacks_, id,
+                                            CAMERA_DEVICE_STATUS_NOT_PRESENT);
+  }
 
   {
     base::AutoLock l(camera_map_lock_);

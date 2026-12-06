@@ -6,6 +6,7 @@
 #ifndef CAMERA_HAL_IP_CAMERA_HAL_H_
 #define CAMERA_HAL_IP_CAMERA_HAL_H_
 
+#include <stdint.h>
 #include <sys/types.h>
 
 #include <map>
@@ -20,9 +21,11 @@
 #include <base/time/time.h>
 #include <base/timer/timer.h>
 #include <brillo/dbus/dbus_connection.h>
+#include <brillo/errors/error.h>
 #include <mojo/public/cpp/bindings/pending_remote.h>
 #include <mojo/public/cpp/bindings/receiver.h>
 #include <mojo/public/cpp/bindings/remote.h>
+#include <mojo/public/cpp/platform/platform_channel.h>
 
 #include "camera/camera_metadata.h"
 #include "camera/mojo/ip/ip_camera.mojom.h"
@@ -72,8 +75,12 @@ class CameraHal : public mojom::IpCameraConnectionListener {
   void OnNameOwnerChanged(const std::string& old_owner,
                           const std::string& new_owner);
   void BootstrapMojoOnIpcThread();
+  void OnBootstrapMojoSuccess(uint64_t generation,
+                              mojo::PlatformChannel channel);
+  void OnBootstrapMojoError(uint64_t generation, brillo::Error* error);
   void ScheduleBootstrapRetryOnIpcThread();
   void DisconnectOnIpcThread();
+  void Shutdown();
   void DestroyOnIpcThread(scoped_refptr<Future<void>> return_val);
   void OnConnectionError();
 
@@ -82,10 +89,14 @@ class CameraHal : public mojom::IpCameraConnectionListener {
   static constexpr base::TimeDelta kMaxBootstrapRetryDelay = base::Seconds(30);
 
   base::AtomicFlag initialized_;
+  base::AtomicFlag torn_down_;
   std::unique_ptr<brillo::DBusConnection> dbus_connection_;
-  std::unique_ptr<org::chromium::IpPeripheralService::CameraDetectorProxy>
+  std::unique_ptr<
+      org::chromium::IpPeripheralService::CameraDetectorProxyInterface>
       proxy_;
   bool service_available_ = false;
+  bool bootstrap_in_progress_ = false;
+  uint64_t bootstrap_generation_ = 0;
   base::OneShotTimer bootstrap_retry_timer_;
   base::TimeDelta bootstrap_retry_delay_ = kInitialBootstrapRetryDelay;
   mojo::Remote<mojom::IpCameraDetector> detector_;
