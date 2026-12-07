@@ -18,6 +18,7 @@
 #include <base/synchronization/atomic_flag.h>
 #include <base/synchronization/lock.h>
 #include <base/synchronization/waitable_event.h>
+#include <base/task/single_thread_task_runner.h>
 #include <base/time/time.h>
 #include <base/timer/timer.h>
 #include <brillo/dbus/dbus_connection.h>
@@ -62,6 +63,8 @@ class CameraHal : public mojom::IpCameraConnectionListener {
   void TearDown();
 
  private:
+  friend class CameraHalTest;
+
   // IpCameraConnectionListener interface
   void OnDeviceConnected(
       const std::string& ip,
@@ -71,6 +74,10 @@ class CameraHal : public mojom::IpCameraConnectionListener {
   void OnDeviceDisconnected(const std::string& ip) override;
 
   void InitOnIpcThread(scoped_refptr<Future<int>> return_val);
+  void InitWithProxyOnIpcThread(
+      std::unique_ptr<
+          org::chromium::IpPeripheralService::CameraDetectorProxyInterface>
+          proxy);
   void OnServiceAvailable(bool is_available);
   void OnNameOwnerChanged(const std::string& old_owner,
                           const std::string& new_owner);
@@ -117,8 +124,9 @@ class CameraHal : public mojom::IpCameraConnectionListener {
 
   // Mojo manager token which is used for Mojo communication.
   CameraMojoChannelManagerToken* mojo_manager_token_;
+  scoped_refptr<base::SingleThreadTaskRunner> ipc_task_runner_;
 
-  // WeakPtrFactory bound to mojo::core::GetIOTaskRunner().
+  // WeakPtrFactory bound to ipc_task_runner_.
   base::WeakPtrFactory<CameraHal> weak_ptr_factory_{this};
 };
 

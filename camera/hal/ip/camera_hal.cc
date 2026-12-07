@@ -133,8 +133,9 @@ int CameraHal::Init() {
     return 0;
   }
 
+  ipc_task_runner_ = mojo::core::GetIOTaskRunner();
   auto return_val = Future<int>::Create(nullptr);
-  mojo::core::GetIOTaskRunner()->PostTask(
+  ipc_task_runner_->PostTask(
       FROM_HERE, base::BindOnce(&CameraHal::InitOnIpcThread,
                                 base::Unretained(this), return_val));
   int ret = return_val->Get();
@@ -158,10 +159,15 @@ void CameraHal::Shutdown() {
   torn_down_.Set();
   callbacks_set_.Signal();
   auto return_val = Future<void>::Create(nullptr);
-  mojo::core::GetIOTaskRunner()->PostTask(
-      FROM_HERE, base::BindOnce(&CameraHal::DestroyOnIpcThread,
-                                base::Unretained(this), return_val));
-  return_val->Wait();
+  if (!ipc_task_runner_ || ipc_task_runner_->RunsTasksInCurrentSequence()) {
+    DestroyOnIpcThread(return_val);
+  } else {
+    ipc_task_runner_->PostTask(
+        FROM_HERE, base::BindOnce(&CameraHal::DestroyOnIpcThread,
+                                  base::Unretained(this), return_val));
+    return_val->Wait();
+  }
+  callbacks_ = nullptr;
 }
 
 void CameraHal::InitOnIpcThread(scoped_refptr<Future<int>> return_val) {
@@ -174,15 +180,22 @@ void CameraHal::InitOnIpcThread(scoped_refptr<Future<int>> return_val) {
     return;
   }
 
-  proxy_ =
+  InitWithProxyOnIpcThread(
       std::make_unique<org::chromium::IpPeripheralService::CameraDetectorProxy>(
-          bus, "org.chromium.IpPeripheralService");
+          bus, "org.chromium.IpPeripheralService"));
+  return_val->Set(0);
+}
+
+void CameraHal::InitWithProxyOnIpcThread(
+    std::unique_ptr<
+        org::chromium::IpPeripheralService::CameraDetectorProxyInterface>
+        proxy) {
+  proxy_ = std::move(proxy);
   dbus::ObjectProxy* object_proxy = proxy_->GetObjectProxy();
   object_proxy->SetNameOwnerChangedCallback(base::BindRepeating(
       &CameraHal::OnNameOwnerChanged, weak_ptr_factory_.GetWeakPtr()));
   object_proxy->WaitForServiceToBeAvailable(base::BindOnce(
       &CameraHal::OnServiceAvailable, weak_ptr_factory_.GetWeakPtr()));
-  return_val->Set(0);
 }
 
 void CameraHal::OnServiceAvailable(bool is_available) {
