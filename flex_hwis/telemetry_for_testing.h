@@ -21,6 +21,7 @@ inline constexpr bool kSystemUefi = true;
 inline constexpr bool kSystemSecureboot = true;
 inline constexpr char kSystemUefiStr[] = "true";
 inline constexpr char kSystemSecurebootStr[] = "true";
+inline constexpr char kSystemReleaseChannel[] = "stable-channel";
 inline constexpr char kCpuModelName[] = "Mock CPU Model";
 inline constexpr int kMemoryKib = 16131552;
 inline constexpr char kMemoryKibStr[] = "16131552";
@@ -69,6 +70,8 @@ class TelemetryForTesting {
  public:
   // Fill in default fake system information.
   void AddSystemInfo();
+  // Fill in fake system information with a specified release channel.
+  void AddSystemInfo(const std::string& release_channel);
   // Fill in default fake cpu information.
   void AddCpuInfo();
   // Fill in default fake memory information.

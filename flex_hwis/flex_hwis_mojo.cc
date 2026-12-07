@@ -6,10 +6,12 @@
 
 #include <iomanip>
 #include <map>
+#include <string_view>
 #include <utility>
 #include <vector>
 
 #include <base/check.h>
+#include <base/containers/fixed_flat_map.h>
 #include <base/logging.h>
 #include <base/no_destructor.h>
 #include <base/run_loop.h>
@@ -98,6 +100,29 @@ std::string int_to_hex(uint16_t i) {
   return stream.str();
 }
 
+hwis_proto::Device::ReleaseTrack ParseReleaseTrack(
+    std::string_view release_channel) {
+  static constexpr auto kReleaseTrackMap =
+      base::MakeFixedFlatMap<std::string_view,
+                             hwis_proto::Device::ReleaseTrack>({
+          {"stable-channel", hwis_proto::Device::RELEASE_TRACK_STABLE},
+          {"beta-channel", hwis_proto::Device::RELEASE_TRACK_BETA},
+          {"dev-channel", hwis_proto::Device::RELEASE_TRACK_DEV},
+          {"canary-channel", hwis_proto::Device::RELEASE_TRACK_CANARY},
+          {"ltc-channel", hwis_proto::Device::RELEASE_TRACK_LTC},
+          {"lts-channel", hwis_proto::Device::RELEASE_TRACK_LTS},
+          {"testimage-channel", hwis_proto::Device::RELEASE_TRACK_TESTIMAGE},
+          {"developer-build", hwis_proto::Device::RELEASE_TRACK_DEVELOPER},
+          {"buildbot-build", hwis_proto::Device::RELEASE_TRACK_BUILDBOT},
+      });
+  const auto it = kReleaseTrackMap.find(release_channel);
+  if (it != kReleaseTrackMap.end()) {
+    return it->second;
+  }
+  LOG(WARNING) << "Unknown release track: " << release_channel;
+  return hwis_proto::Device::RELEASE_TRACK_UNSPECIFIED;
+}
+
 }  // namespace
 
 void FlexHwisMojo::SetSystemInfo(hwis_proto::Device* data) {
@@ -116,6 +141,10 @@ void FlexHwisMojo::SetSystemInfo(hwis_proto::Device* data) {
     data->mutable_bios()->set_uefi(boot_mode ==
                                        mojom::BootMode::kCrosEfiSecure ||
                                    boot_mode == mojom::BootMode::kCrosEfi);
+    if (system_info->os_info->os_version) {
+      data->set_release_track(
+          ParseReleaseTrack(system_info->os_info->os_version->release_channel));
+    }
   }
   if (system_info->dmi_info) {
     if (system_info->dmi_info->sys_vendor.has_value()) {

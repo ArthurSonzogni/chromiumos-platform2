@@ -9,6 +9,10 @@
 namespace flex_hwis {
 
 void TelemetryForTesting::AddSystemInfo() {
+  AddSystemInfo(kSystemReleaseChannel);
+}
+
+void TelemetryForTesting::AddSystemInfo(const std::string& release_channel) {
   auto system_info = mojom::SystemInfo::New();
 
   auto& dmi_info = system_info->dmi_info;
@@ -21,6 +25,8 @@ void TelemetryForTesting::AddSystemInfo() {
   auto& os_info = system_info->os_info;
   os_info = mojom::OsInfo::New();
   os_info->boot_mode = kBootMode;
+  os_info->os_version = mojom::OsVersion::New();
+  os_info->os_version->release_channel = release_channel;
 
   info_->system_result =
       mojom::SystemResult::NewSystemInfo({std::move(system_info)});

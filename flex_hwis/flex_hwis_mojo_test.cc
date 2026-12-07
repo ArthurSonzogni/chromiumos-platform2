@@ -5,6 +5,7 @@
 #include "flex_hwis/flex_hwis_mojo.h"
 
 #include <optional>
+#include <string>
 #include <utility>
 
 #include <base/check.h>
@@ -48,6 +49,49 @@ TEST_F(FlexHwisMojoTest, MojoSystem) {
   EXPECT_EQ(data.bios().bios_version(), kSystemBiosVersion);
   EXPECT_EQ(data.bios().uefi(), kSystemUefi);
   EXPECT_EQ(data.bios().secureboot(), kSystemSecureboot);
+  EXPECT_EQ(data.release_track(), hwis_proto::Device::RELEASE_TRACK_STABLE);
+}
+
+TEST_F(FlexHwisMojoTest, MojoSystemReleaseTracks) {
+  const std::pair<std::string, hwis_proto::Device::ReleaseTrack> test_cases[] =
+      {
+          {"stable-channel", hwis_proto::Device::RELEASE_TRACK_STABLE},
+          {"beta-channel", hwis_proto::Device::RELEASE_TRACK_BETA},
+          {"dev-channel", hwis_proto::Device::RELEASE_TRACK_DEV},
+          {"canary-channel", hwis_proto::Device::RELEASE_TRACK_CANARY},
+          {"ltc-channel", hwis_proto::Device::RELEASE_TRACK_LTC},
+          {"lts-channel", hwis_proto::Device::RELEASE_TRACK_LTS},
+          {"testimage-channel", hwis_proto::Device::RELEASE_TRACK_TESTIMAGE},
+          {"developer-build", hwis_proto::Device::RELEASE_TRACK_DEVELOPER},
+          {"buildbot-build", hwis_proto::Device::RELEASE_TRACK_BUILDBOT},
+          {"unknown-channel", hwis_proto::Device::RELEASE_TRACK_UNSPECIFIED},
+          {"", hwis_proto::Device::RELEASE_TRACK_UNSPECIFIED},
+      };
+
+  for (const auto& [channel, expected_track] : test_cases) {
+    hwis_proto::Device data;
+    telemetry_.AddSystemInfo(channel);
+    flex_hwis_mojo_->SetTelemetryInfoForTesting(telemetry_.Get());
+    flex_hwis_mojo_->SetSystemInfo(&data);
+
+    EXPECT_EQ(data.release_track(), expected_track) << "channel=" << channel;
+  }
+}
+
+TEST_F(FlexHwisMojoTest, MojoSystemMissingOsVersion) {
+  auto system_info = mojom::SystemInfo::New();
+  system_info->os_info = mojom::OsInfo::New();
+  system_info->os_info->boot_mode = kBootMode;
+  auto telemetry_info = mojom::TelemetryInfo::New();
+  telemetry_info->system_result =
+      mojom::SystemResult::NewSystemInfo(std::move(system_info));
+
+  hwis_proto::Device data;
+  flex_hwis_mojo_->SetTelemetryInfoForTesting(std::move(telemetry_info));
+  flex_hwis_mojo_->SetSystemInfo(&data);
+
+  EXPECT_EQ(data.release_track(),
+            hwis_proto::Device::RELEASE_TRACK_UNSPECIFIED);
 }
 
 TEST_F(FlexHwisMojoTest, MojoCpu) {
