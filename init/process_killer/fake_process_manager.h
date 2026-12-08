@@ -36,14 +36,18 @@ class FakeProcessManager : public ProcessManager {
 
     return true;
   }
+  pid_t GetCurrentPid() const override { return current_pid_; }
 
   void SetProcessListForTesting(
       const std::vector<ActiveProcess>& process_list) {
     process_list_ = process_list;
   }
 
+  void SetCurrentPidForTesting(pid_t pid) { current_pid_ = pid; }
+
  private:
   std::vector<ActiveProcess> process_list_;
+  pid_t current_pid_ = -1;
 };
 
 }  // namespace init

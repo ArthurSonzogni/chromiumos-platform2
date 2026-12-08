@@ -24,6 +24,7 @@ class ProcessManager {
   virtual std::vector<ActiveProcess> GetProcessList(bool need_files,
                                                     bool need_mounts);
   virtual bool SendSignalToProcess(const ActiveProcess& p, int signal);
+  virtual pid_t GetCurrentPid() const;
 
  private:
   std::vector<ActiveMount> GetMountsForProcess(pid_t pid);

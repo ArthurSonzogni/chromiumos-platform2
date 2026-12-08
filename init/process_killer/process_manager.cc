@@ -10,6 +10,7 @@
 #include <sys/signal.h>
 #include <sys/stat.h>
 #include <sys/types.h>
+#include <unistd.h>
 
 #include <string>
 #include <utility>
@@ -187,6 +188,10 @@ std::vector<ActiveProcess> ProcessManager::GetProcessList(bool need_files,
 
 bool ProcessManager::SendSignalToProcess(const ActiveProcess& p, int signal) {
   return kill(p.GetPid(), signal) == 0;
+}
+
+pid_t ProcessManager::GetCurrentPid() const {
+  return getpid();
 }
 
 }  // namespace init

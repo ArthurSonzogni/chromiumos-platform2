@@ -4,6 +4,8 @@
 
 #include "init/process_killer/process_manager.h"
 
+#include <unistd.h>
+
 #include <memory>
 #include <string>
 #include <utility>
@@ -218,6 +220,10 @@ TEST_F(ProcessManagerTest, MountsLongLineDoesNotBreakFollowingEntriesTest) {
   ASSERT_TRUE(p);
 
   EXPECT_TRUE(p->HasMountOpenFromDevice(re2::RE2("^/dev/sda1$")));
+}
+
+TEST_F(ProcessManagerTest, GetCurrentPidTest) {
+  EXPECT_EQ(pm_->GetCurrentPid(), getpid());
 }
 
 }  // namespace init

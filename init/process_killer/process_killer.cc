@@ -5,6 +5,7 @@
 #include "init/process_killer/process_killer.h"
 
 #include <sys/signal.h>
+#include <sys/types.h>
 
 #include <memory>
 #include <string>
@@ -182,10 +183,11 @@ void ProcessKiller::KillProcesses(bool files, bool devices) {
 
 void ProcessKiller::UpdateProcessList(bool files, bool devices) {
   process_list_ = pm_->GetProcessList(files, devices);
+  const pid_t self_pid = pm_->GetCurrentPid();
 
   process_list_.erase(
       std::remove_if(process_list_.begin(), process_list_.end(),
-                     [this, files, devices](const ActiveProcess& p) {
+                     [this, files, devices, self_pid](const ActiveProcess& p) {
                        bool dont_kill_this_process = true;
                        // Kill processes with a file open that matches the mount
                        // regex.
@@ -199,8 +201,10 @@ void ProcessKiller::UpdateProcessList(bool files, bool devices) {
                          dont_kill_this_process = false;
                        }
 
-                       if (!dont_kill_this_process && p.GetPid() == 1) {
-                         LOG(ERROR) << "Cowardly refusing to kill init";
+                       if (!dont_kill_this_process &&
+                           (p.GetPid() == 1 || p.GetPid() == self_pid)) {
+                         LOG(WARNING) << "Cowardly refusing to kill "
+                                      << (p.GetPid() == 1 ? "init" : "self");
                          return true;
                        }
                        return dont_kill_this_process;

@@ -247,6 +247,26 @@ TEST(ProcessKiller, MetadataPartitionFileOpenTest) {
   EXPECT_EQ(fake_pm->GetProcessList(true, true).size(), 0);
 }
 
+TEST(ProcessKiller, DontKillSelfTest) {
+  std::unique_ptr<FakeProcessManager> pm =
+      std::make_unique<FakeProcessManager>();
+  FakeProcessManager* fake_pm = pm.get();
+  fake_pm->SetCurrentPidForTesting(42);
+  fake_pm->SetProcessListForTesting(
+      {GetEncstatefulProcess(7, "other", false),
+       GetEncstatefulProcess(42, "clobber-state", false)});
+
+  std::unique_ptr<ProcessKiller> process_killer =
+      std::make_unique<ProcessKiller>(false /*session*/, true /*shutdown*/,
+                                      "" /*mount_filter*/);
+  process_killer->SetProcessManagerForTesting(std::move(pm));
+  process_killer->KillProcesses(true, true);
+
+  std::vector<ActiveProcess> remaining = fake_pm->GetProcessList(true, true);
+  ASSERT_EQ(remaining.size(), 1);
+  EXPECT_EQ(remaining[0].GetPid(), 42);
+}
+
 TEST(ProcessKiller, ShutdownDefaultKeyEncryptedMountTest) {
   std::unique_ptr<FakeProcessManager> pm =
       std::make_unique<FakeProcessManager>();
