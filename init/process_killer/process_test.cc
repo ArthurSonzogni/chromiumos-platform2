@@ -15,10 +15,10 @@ namespace init {
 
 std::vector<ActiveMount> GetSampleMounts() {
   return {
-      {base::FilePath("/a"), base::FilePath("/b"), "foo1"},
-      {base::FilePath("/c"), base::FilePath("/d"), "bar"},
-      {base::FilePath("/e"), base::FilePath("/f"), "foobar"},
-      {base::FilePath("/x"), base::FilePath("/y"), "baz"},
+      {base::FilePath("/b"), "foo1"},
+      {base::FilePath("/d"), "bar"},
+      {base::FilePath("/f"), "foobar"},
+      {base::FilePath("/y"), "baz"},
   };
 }
 

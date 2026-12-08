@@ -20,45 +20,42 @@
 namespace init {
 
 ActiveProcess GetInitProcess(pid_t pid, const std::string& comm) {
-  return ActiveProcess(
-      pid, true, comm,
-      {{base::FilePath("/"), base::FilePath("/"), std::string("/dev/sda3")}},
-      {{base::FilePath("/sbin/chromeos_startup")}});
+  return ActiveProcess(pid, true, comm,
+                       {{base::FilePath("/"), std::string("/dev/sda3")}},
+                       {{base::FilePath("/sbin/chromeos_startup")}});
 }
 
 ActiveProcess GetInitProcessWithLog(pid_t pid, const std::string& comm) {
-  return ActiveProcess(
-      pid, true, comm,
-      {{base::FilePath("/"), base::FilePath("/"), std::string("/dev/sda3")}},
-      {{base::FilePath("/var/log/init.log")}});
+  return ActiveProcess(pid, true, comm,
+                       {{base::FilePath("/"), std::string("/dev/sda3")}},
+                       {{base::FilePath("/var/log/init.log")}});
 }
 
 ActiveProcess GetEncstatefulProcess(pid_t pid,
                                     const std::string& comm,
                                     bool root_ns) {
-  return ActiveProcess(pid, root_ns, comm,
-                       {{base::FilePath("/var"), base::FilePath("/var"),
-                         std::string("/dev/mapper/encstateful")}},
-                       {{base::FilePath("/var/log/foo")}});
+  return ActiveProcess(
+      pid, root_ns, comm,
+      {{base::FilePath("/var"), std::string("/dev/mapper/encstateful")}},
+      {{base::FilePath("/var/log/foo")}});
 }
 
 ActiveProcess GetEncstatefulProcessNoFilesOpen(pid_t pid,
                                                const std::string& comm,
                                                bool root_ns) {
-  return ActiveProcess(pid, root_ns, comm,
-                       {{base::FilePath("/var"), base::FilePath("/var"),
-                         std::string("/dev/mapper/encstateful")}},
-                       {{base::FilePath("/sbin/mount-encrypted")}});
+  return ActiveProcess(
+      pid, root_ns, comm,
+      {{base::FilePath("/var"), std::string("/dev/mapper/encstateful")}},
+      {{base::FilePath("/sbin/mount-encrypted")}});
 }
 
 ActiveProcess GetCryptohomeProcess(pid_t pid,
                                    const std::string& comm,
                                    bool root_ns) {
-  return ActiveProcess(
-      pid, root_ns, comm,
-      {{base::FilePath("/user"), base::FilePath("/home/chronos/user"),
-        std::string("/dev/mapper/dmcrypt-foo-data")}},
-      {{base::FilePath("/home/chronos/user/foo")}});
+  return ActiveProcess(pid, root_ns, comm,
+                       {{base::FilePath("/home/chronos/user"),
+                         std::string("/dev/mapper/dmcrypt-foo-data")}},
+                       {{base::FilePath("/home/chronos/user/foo")}});
 }
 
 ActiveProcess GetUsrLocalProcess(pid_t pid,
@@ -74,7 +71,6 @@ ActiveProcess GetMetadataPartitionProcess(pid_t pid,
   return ActiveProcess(
       pid, root_ns, comm,
       {{base::FilePath("/mnt/chromeos_metadata_partition"),
-        base::FilePath("/mnt/chromeos_metadata_partition"),
         std::string("/dev/mmcblk0p1")}},
       {{base::FilePath("/mnt/chromeos_metadata_partition/foo")}});
 }

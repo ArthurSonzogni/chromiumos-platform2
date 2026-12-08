@@ -16,13 +16,11 @@
 
 namespace init {
 
-// ActiveMount represents an active mount in the process' mountinfo file.
-// ActiveMount only stores the fields necessary to identify whether:
-// 1. the mount is active from a source directory.
-// 2. the mount on a destination path is still active.
-// 3. the mount is keeping a device open.
+// ActiveMount represents an active mount in the process' /proc/<pid>/mounts
+// file. ActiveMount stores the fields necessary to identify:
+// 1. the mount target path.
+// 2. the backing device kept open by the mount.
 struct ActiveMount {
-  base::FilePath source;
   base::FilePath target;
   std::string device;
 };

@@ -4,19 +4,23 @@
 
 #include "init/process_killer/process_manager.h"
 
+#include <errno.h>
+#include <mntent.h>
+#include <stdio.h>
 #include <sys/signal.h>
 #include <sys/stat.h>
 #include <sys/types.h>
 
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <base/files/file_enumerator.h>
 #include <base/files/file_path.h>
 #include <base/files/file_util.h>
+#include <base/files/scoped_file.h>
 #include <base/logging.h>
 #include <base/strings/string_number_conversions.h>
-#include <base/strings/string_split.h>
 #include <base/strings/string_util.h>
 #include <base/strings/stringprintf.h>
 #include <init/process_killer/process.h>
@@ -24,7 +28,7 @@
 namespace init {
 namespace {
 constexpr char kCommPath[] = "comm";
-constexpr char kMountInfoPath[] = "mountinfo";
+constexpr char kMountsPath[] = "mounts";
 constexpr char kFDPath[] = "fd";
 constexpr char kMapFilesPath[] = "map_files";
 constexpr char kMntNsPath[] = "ns/mnt";
@@ -64,28 +68,32 @@ ProcessManager::ProcessManager(const base::FilePath& proc) : proc_path_(proc) {}
 
 std::vector<ActiveMount> ProcessManager::GetMountsForProcess(pid_t pid) {
   base::FilePath mounts_for_process =
-      proc_path_.Append(base::NumberToString(pid)).Append(kMountInfoPath);
-  std::string mount_info;
+      proc_path_.Append(base::NumberToString(pid)).Append(kMountsPath);
   std::vector<ActiveMount> ret;
 
-  if (!base::ReadFileToString(mounts_for_process, &mount_info)) {
+  base::ScopedFILE mounts_file(fopen(mounts_for_process.value().c_str(), "re"));
+  if (!mounts_file) {
     PLOG_IF(ERROR, errno != ENOENT && errno != EINVAL)
-        << "Failed to read mount info for " << pid;
+        << "Failed to open mounts for " << pid;
     return ret;
   }
-  auto mounts = base::SplitStringPiece(mount_info, "\n", base::KEEP_WHITESPACE,
-                                       base::SPLIT_WANT_NONEMPTY);
 
-  for (auto& mount : mounts) {
-    auto args = base::SplitStringPiece(mount, " ", base::TRIM_WHITESPACE,
-                                       base::SPLIT_WANT_NONEMPTY);
-
-    ActiveMount parsed_mount;
-    parsed_mount.source = base::FilePath(args[3]);
-    parsed_mount.target = base::FilePath(args[4]);
-    parsed_mount.device = std::string(args[8]);
-
-    ret.push_back(parsed_mount);
+  char buffer[4096];
+  struct mntent entry;
+  errno = 0;
+  while (getmntent_r(mounts_file.get(), &entry, buffer, sizeof(buffer))) {
+    if (entry.mnt_fsname && entry.mnt_dir && entry.mnt_fsname[0] != '\0' &&
+        entry.mnt_dir[0] != '\0') {
+      ActiveMount parsed_mount{
+          .target = base::FilePath(entry.mnt_dir),
+          .device = std::string(entry.mnt_fsname),
+      };
+      ret.push_back(std::move(parsed_mount));
+    }
+    errno = 0;
+  }
+  if (ferror(mounts_file.get())) {
+    PLOG(ERROR) << "Failed to read mounts for " << pid;
   }
   return ret;
 }

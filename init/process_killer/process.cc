@@ -59,10 +59,10 @@ void ActiveProcess::LogProcess(const re2::RE2& files_regex,
         continue;
       }
       if (!printed_mounts_header) {
-        LOG(INFO) << "Matching process Mounts: (Source, Target, Device)";
+        LOG(INFO) << "Matching process Mounts: (Target, Device)";
         printed_mounts_header = true;
       }
-      LOG(INFO) << ">> " << m.source << " " << m.target << " " << m.device;
+      LOG(INFO) << ">> " << m.target << " " << m.device;
     }
   }
 

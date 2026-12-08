@@ -37,16 +37,16 @@ class ProcessManagerTest : public ::testing::Test {
   void SetUpProcess(pid_t pid,
                     const std::string& mnt_ns,
                     const std::string& comm,
-                    const std::string& mountinfo_contents,
+                    const std::string& mounts_contents,
                     const std::vector<OpenFileDescriptor>& fds,
                     const std::vector<OpenFileDescriptor>& maps) {
     base::FilePath pid_dir =
         tmp_dir_.GetPath().Append(base::NumberToString(pid));
     ASSERT_TRUE(base::CreateDirectory(pid_dir));
 
-    // Set up mountinfo.
-    base::FilePath mountinfo = pid_dir.Append("mountinfo");
-    ASSERT_TRUE(base::WriteFile(mountinfo, mountinfo_contents));
+    // Set up mounts.
+    base::FilePath mounts = pid_dir.Append("mounts");
+    ASSERT_TRUE(base::WriteFile(mounts, mounts_contents));
 
     // Set up comm for the process.
     base::FilePath comm_path = pid_dir.Append("comm");
@@ -101,11 +101,10 @@ class ProcessManagerTest : public ::testing::Test {
     pm_ = std::make_unique<ProcessManager>(tmp_dir_.GetPath());
 
     // Set up init process.
-    std::string mountinfo =
-        "21 12 8:1 /var /var rw,noexec - ext3 /dev/sda1 rw\n";
+    std::string mounts = "/dev/sda1 /var ext3 rw,noexec 0 0\n";
     OpenFileDescriptor fd = {base::FilePath("foo")};
     OpenFileDescriptor maps = {base::FilePath("abcd")};
-    SetUpProcess(1, "init_mnt_ns", "/sbin/init", mountinfo, {fd}, {maps});
+    SetUpProcess(1, "init_mnt_ns", "/sbin/init", mounts, {fd}, {maps});
   }
 
  protected:
@@ -121,11 +120,11 @@ TEST_F(ProcessManagerTest, InvalidProcessTest) {
 }
 
 TEST_F(ProcessManagerTest, ValidProcessTest) {
-  std::string mountinfo = "21 12 8:1 /var /var rw,noexec - ext3 /dev/sda1 rw\n";
+  std::string mounts = "/dev/sda1 /var ext3 rw,noexec 0 0\n";
 
   OpenFileDescriptor fd = {base::FilePath("foo")};
   OpenFileDescriptor maps = {base::FilePath("abcd")};
-  SetUpProcess(2, "init_mnt_ns", "foo", mountinfo, {fd}, {maps});
+  SetUpProcess(2, "init_mnt_ns", "foo", mounts, {fd}, {maps});
 
   std::vector<ActiveProcess> list = pm_->GetProcessList(true, true);
   EXPECT_EQ(list.size(), 2);
@@ -139,11 +138,11 @@ TEST_F(ProcessManagerTest, ValidProcessTest) {
 }
 
 TEST_F(ProcessManagerTest, ValidNamespacedProcessTest) {
-  std::string mountinfo = "21 12 8:1 /var /var rw,noexec - ext3 /dev/sda1 rw\n";
+  std::string mounts = "/dev/sda1 /var ext3 rw,noexec 0 0\n";
 
   OpenFileDescriptor fd = {base::FilePath("foo")};
   OpenFileDescriptor maps = {base::FilePath("abcd")};
-  SetUpProcess(2, "separate_mnt_ns", "foo", mountinfo, {fd}, {maps});
+  SetUpProcess(2, "separate_mnt_ns", "foo", mounts, {fd}, {maps});
 
   std::vector<ActiveProcess> list = pm_->GetProcessList(true, true);
   EXPECT_EQ(list.size(), 2);
@@ -154,6 +153,71 @@ TEST_F(ProcessManagerTest, ValidNamespacedProcessTest) {
   EXPECT_TRUE(p->HasFileOpenOnMount(re2::RE2("abcd")));
   EXPECT_TRUE(p->HasMountOpenFromDevice(re2::RE2("/dev/sda1")));
   EXPECT_FALSE(p->InInitMountNamespace());
+}
+
+TEST_F(ProcessManagerTest, MountsLayoutsAndEscapesTest) {
+  std::string mounts =
+      "/dev/sda1 /var ext3 rw,noexec 0 0\n"
+      "/dev/mmcblk1p1 /mnt/stateful_partition ext4 "
+      "rw,nosuid,nodev,noexec,noatime,seclabel 0 0\n"
+      "/dev/0123456789ABCDEF/unencrypted /mnt/stateful_partition ext4 rw 0 0\n"
+      "/dev/mapper/0123456789ABCDEF-unencrypted /mnt/stateful_lvm ext4 rw 0 0\n"
+      "/dev/mapper/defaultkey_encrypted /mnt/stateful_dk ext4 rw 0 0\n"
+      "/dev/nvme0n1p1 /mnt/my\\040stateful ext4 rw 0 0\n"
+      "/dev/my\\040dev /mnt/escaped_dev ext4 rw 0 0\n";
+
+  SetUpProcess(2, "separate_mnt_ns", "usb_bouncer", mounts, {}, {});
+
+  std::vector<ActiveProcess> list = pm_->GetProcessList(false, true);
+  EXPECT_EQ(list.size(), 2);
+  auto p = GetProcessFromPid(list, 2);
+  ASSERT_TRUE(p);
+
+  EXPECT_TRUE(p->HasMountOpenFromDevice(re2::RE2("^/dev/sda1$")));
+  EXPECT_TRUE(p->HasMountOpenFromDevice(re2::RE2("^/dev/mmcblk1p1$")));
+  EXPECT_TRUE(p->HasMountOpenFromDevice(
+      re2::RE2("^/dev/0123456789ABCDEF/unencrypted$")));
+  EXPECT_TRUE(p->HasMountOpenFromDevice(
+      re2::RE2("^/dev/mapper/0123456789ABCDEF-unencrypted$")));
+  EXPECT_TRUE(p->HasMountOpenFromDevice(
+      re2::RE2("^/dev/mapper/defaultkey_encrypted$")));
+  EXPECT_TRUE(p->HasMountOpenFromDevice(re2::RE2("^/dev/nvme0n1p1$")));
+  EXPECT_TRUE(p->HasMountOpenFromDevice(re2::RE2("^/dev/my dev$")));
+  EXPECT_FALSE(p->HasMountOpenFromDevice(re2::RE2("^ext4$")));
+}
+
+TEST_F(ProcessManagerTest, MountsMalformedAndEmptyLinesTest) {
+  std::string mounts =
+      "\n"
+      "# comment line\n"
+      "/dev/only_one_field\n"
+      "/dev/sda1 /mnt/stateful_partition ext4 rw 0 0\n";
+
+  SetUpProcess(2, "separate_mnt_ns", "foo", mounts, {}, {});
+
+  std::vector<ActiveProcess> list = pm_->GetProcessList(false, true);
+  EXPECT_EQ(list.size(), 2);
+  auto p = GetProcessFromPid(list, 2);
+  ASSERT_TRUE(p);
+
+  EXPECT_TRUE(p->HasMountOpenFromDevice(re2::RE2("^/dev/sda1$")));
+  EXPECT_FALSE(p->HasMountOpenFromDevice(re2::RE2("/dev/only_one_field")));
+}
+
+TEST_F(ProcessManagerTest, MountsLongLineDoesNotBreakFollowingEntriesTest) {
+  std::string long_opts(5000, 'a');
+  std::string mounts = "overlay /mnt/long overlay " + long_opts +
+                       " 0 0\n"
+                       "/dev/sda1 /mnt/stateful_partition ext4 rw 0 0\n";
+
+  SetUpProcess(2, "separate_mnt_ns", "foo", mounts, {}, {});
+
+  std::vector<ActiveProcess> list = pm_->GetProcessList(false, true);
+  EXPECT_EQ(list.size(), 2);
+  auto p = GetProcessFromPid(list, 2);
+  ASSERT_TRUE(p);
+
+  EXPECT_TRUE(p->HasMountOpenFromDevice(re2::RE2("^/dev/sda1$")));
 }
 
 }  // namespace init
