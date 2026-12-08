@@ -35,8 +35,9 @@ class ClobberLvm {
   virtual std::optional<base::FilePath> CreateLogicalVolumeStack(
       const base::FilePath stateful_partition_device);
 
-  // Removes the necessary LVM devices.
-  virtual void RemoveLogicalVolumeStack(
+  // Removes the necessary LVM devices. Returns false if the volume group exists
+  // and could not be deactivated.
+  virtual bool RemoveLogicalVolumeStack(
       const base::FilePath stateful_partition_device);
 
   // TODO(b/302427976): Add some kind of pairing/grouping to infos, so they can

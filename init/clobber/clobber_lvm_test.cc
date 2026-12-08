@@ -112,7 +112,30 @@ TEST_F(LogicalVolumeStatefulPartitionTest, RemoveLogicalVolumeStackCheck) {
       .Times(1)
       .WillOnce(Return(true));
 
-  clobber_lvm_.RemoveLogicalVolumeStack(base::FilePath("/dev/mmcblk0p1"));
+  EXPECT_TRUE(
+      clobber_lvm_.RemoveLogicalVolumeStack(base::FilePath("/dev/mmcblk0p1")));
+}
+
+TEST_F(LogicalVolumeStatefulPartitionTest,
+       RemoveLogicalVolumeStackDeactivateFailure) {
+  ExpectStatefulLogicalVolume();
+
+  EXPECT_CALL(
+      *lvm_command_runner_.get(),
+      RunCommand(std::vector<std::string>({"vgchange", "-an", "stateful"})))
+      .Times(1)
+      .WillOnce(Return(false));
+  EXPECT_CALL(
+      *lvm_command_runner_.get(),
+      RunCommand(std::vector<std::string>({"vgremove", "-f", "stateful"})))
+      .Times(0);
+  EXPECT_CALL(*lvm_command_runner_.get(),
+              RunCommand(std::vector<std::string>(
+                  {"pvremove", "-ff", "/dev/mmcblk0p1"})))
+      .Times(0);
+
+  EXPECT_FALSE(
+      clobber_lvm_.RemoveLogicalVolumeStack(base::FilePath("/dev/mmcblk0p1")));
 }
 
 TEST_F(LogicalVolumeStatefulPartitionTest, CreateLogicalVolumeStackCheck) {

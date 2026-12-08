@@ -63,7 +63,7 @@ std::string ClobberLvm::GenerateRandomVolumeGroupName() {
   return vg_name;
 }
 
-void ClobberLvm::RemoveLogicalVolumeStack(
+bool ClobberLvm::RemoveLogicalVolumeStack(
     const base::FilePath stateful_partition_device) {
   // For logical volume stateful partition, deactivate the volume group before
   // wiping the device.
@@ -71,20 +71,28 @@ void ClobberLvm::RemoveLogicalVolumeStack(
       lvm_->GetPhysicalVolume(stateful_partition_device);
   if (!pv || !pv->IsValid()) {
     LOG(WARNING) << "Failed to get physical volume.";
-    return;
+    return true;
   }
   std::optional<brillo::VolumeGroup> vg = lvm_->GetVolumeGroup(*pv);
   if (!vg || !vg->IsValid()) {
     LOG(WARNING) << "Failed to get volume group.";
-    return;
+    return true;
   }
 
   LOG(INFO) << "Deactivating volume group.";
-  vg->Deactivate();
+  if (!vg->Deactivate()) {
+    LOG(ERROR) << "Failed to deactivate volume group.";
+    return false;
+  }
   LOG(INFO) << "Removing volume group.";
-  vg->Remove();
+  if (!vg->Remove()) {
+    LOG(WARNING) << "Failed to remove volume group.";
+  }
   LOG(INFO) << "Removing physical volume.";
-  pv->Remove();
+  if (!pv->Remove()) {
+    LOG(WARNING) << "Failed to remove physical volume.";
+  }
+  return true;
 }
 
 bool ClobberLvm::ProcessInfo(
