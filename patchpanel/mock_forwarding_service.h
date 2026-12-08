@@ -24,7 +24,14 @@ class MockForwardingService : public ForwardingService {
   virtual ~MockForwardingService() = default;
 
   MOCK_METHOD(void,
-              StartIPv6NDPForwarding,
+              StartGuestIPv6NDPForwarding,
+              (const ShillClient::Device& shill_device,
+               std::string_view ifname_virtual,
+               std::optional<int> mtu,
+               std::optional<int> hop_limit),
+              (override));
+  MOCK_METHOD(void,
+              StartTetheringIPv6NDPForwarding,
               (const ShillClient::Device& shill_device,
                std::string_view ifname_virtual,
                std::optional<int> mtu,

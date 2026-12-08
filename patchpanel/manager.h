@@ -142,7 +142,13 @@ class Manager : public ForwardingService {
   bool SetFeatureFlag(patchpanel::SetFeatureFlagRequest::FeatureFlag flag,
                       bool enabled);
 
-  void StartIPv6NDPForwarding(
+  void StartGuestIPv6NDPForwarding(
+      const ShillClient::Device& shill_device,
+      std::string_view ifname_virtual,
+      std::optional<int> mtu = std::nullopt,
+      std::optional<int> hop_limit = std::nullopt) override;
+
+  void StartTetheringIPv6NDPForwarding(
       const ShillClient::Device& shill_device,
       std::string_view ifname_virtual,
       std::optional<int> mtu = std::nullopt,

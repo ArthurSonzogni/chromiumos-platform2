@@ -124,8 +124,8 @@ TEST_F(DownstreamNetworkServiceTest,
   EXPECT_CALL(datapath_, StartDownstreamNetwork(
                              DownstreamNetworkInfoHasInterfaceName("ap0")))
       .WillOnce(Return(true));
-  EXPECT_CALL(forwarding_svc_,
-              StartIPv6NDPForwarding(EqShillDevice(upstream), "ap0", _, _));
+  EXPECT_CALL(forwarding_svc_, StartTetheringIPv6NDPForwarding(
+                                   EqShillDevice(upstream), "ap0", _, _));
   EXPECT_CALL(system_, SysNetGet(System::SysNet::kIPv6HopLimit, "qmapmux9"))
       .WillOnce(Return("64"));
   EXPECT_CALL(routing_svc_, AllocateNetworkID).WillOnce(Return(455));
@@ -226,8 +226,8 @@ TEST_F(DownstreamNetworkServiceTest,
                              DownstreamNetworkInfoHasInterfaceName("ap0")))
       .WillOnce(Return(true));
   EXPECT_CALL(forwarding_svc_,
-              StartIPv6NDPForwarding(EqShillDevice(expected_upstream_device),
-                                     "ap0", _, _));
+              StartTetheringIPv6NDPForwarding(
+                  EqShillDevice(expected_upstream_device), "ap0", _, _));
   EXPECT_CALL(system_, SysNetGet(System::SysNet::kIPv6HopLimit, "qmapmux9"))
       .WillOnce(Return("64"));
   ON_CALL(system_, IfNametoindex("qmapmux9")).WillByDefault(Return(2));
@@ -297,8 +297,8 @@ TEST_F(DownstreamNetworkServiceTest, GetDownstreamNetworkInfo) {
   EXPECT_CALL(datapath_, StartDownstreamNetwork(
                              DownstreamNetworkInfoHasInterfaceName("ap0")))
       .WillOnce(Return(true));
-  EXPECT_CALL(forwarding_svc_,
-              StartIPv6NDPForwarding(EqShillDevice(upstream), "ap0", _, _));
+  EXPECT_CALL(forwarding_svc_, StartTetheringIPv6NDPForwarding(
+                                   EqShillDevice(upstream), "ap0", _, _));
   EXPECT_CALL(system_, SysNetGet(System::SysNet::kIPv6HopLimit, "qmapmux9"))
       .WillOnce(Return("64"));
   EXPECT_CALL(routing_svc_, AllocateNetworkID).WillOnce(Return(83));

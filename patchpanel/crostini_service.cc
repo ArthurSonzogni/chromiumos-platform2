@@ -137,8 +137,8 @@ const CrostiniService::CrostiniDevice* CrostiniService::Start(
                                       TrafficSourceFromVMType(vm_type),
                                       dev->vm_ipv4_address());
   if (default_logical_device_) {
-    forwarding_service_->StartIPv6NDPForwarding(*default_logical_device_,
-                                                dev->tap_device_ifname());
+    forwarding_service_->StartGuestIPv6NDPForwarding(*default_logical_device_,
+                                                     dev->tap_device_ifname());
     forwarding_service_->StartMulticastForwarding(*default_logical_device_,
                                                   dev->tap_device_ifname());
     forwarding_service_->StartBroadcastForwarding(*default_logical_device_,
@@ -346,8 +346,8 @@ void CrostiniService::OnShillDefaultLogicalDeviceChanged(
                                                    dev->tap_device_ifname());
     }
     if (new_device) {
-      forwarding_service_->StartIPv6NDPForwarding(*new_device,
-                                                  dev->tap_device_ifname());
+      forwarding_service_->StartGuestIPv6NDPForwarding(
+          *new_device, dev->tap_device_ifname());
       forwarding_service_->StartMulticastForwarding(*new_device,
                                                     dev->tap_device_ifname());
       forwarding_service_->StartBroadcastForwarding(*new_device,

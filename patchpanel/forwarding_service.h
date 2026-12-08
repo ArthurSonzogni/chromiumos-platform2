@@ -20,15 +20,27 @@ namespace patchpanel {
 class ForwardingService {
  public:
   // Starts IPv6 ND proxy forwarding between the upstream |shill_device| and
-  // the downstream interface or guest |ifname_virtual|.
-  virtual void StartIPv6NDPForwarding(
+  // the guest downstream interface |ifname_virtual|. The downstream must be a
+  // guest interface (not a tethered downstream) and will be meshed with other
+  // guest downlinks sharing the same uplink.
+  virtual void StartGuestIPv6NDPForwarding(
+      const ShillClient::Device& shill_device,
+      std::string_view ifname_virtual,
+      std::optional<int> mtu = std::nullopt,
+      std::optional<int> hop_limit = std::nullopt) = 0;
+
+  // Starts IPv6 ND proxy forwarding between the upstream |shill_device| and
+  // the tethered downstream interface |ifname_virtual|, isolated from other
+  // downstream interfaces sharing the same uplink.
+  virtual void StartTetheringIPv6NDPForwarding(
       const ShillClient::Device& shill_device,
       std::string_view ifname_virtual,
       std::optional<int> mtu = std::nullopt,
       std::optional<int> hop_limit = std::nullopt) = 0;
 
   // Stops IPv6 ND proxy forwarding between the upstream |shill_device| and
-  // the downstream interface or guest |ifname_virtual|.
+  // the downstream interface |ifname_virtual|. Works for both tethered and
+  // non-tethered (guest) downstreams.
   virtual void StopIPv6NDPForwarding(const ShillClient::Device& shill_device,
                                      std::string_view ifname_virtual) = 0;
 

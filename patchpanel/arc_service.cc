@@ -403,7 +403,7 @@ void ArcService::AddDevice(const ShillClient::Device& shill_device) {
   LOG(INFO) << shill_device.logging_tag << " " << __func__
             << ": Starting ARC Device " << arc_device_it.first->second;
   StartArcDeviceDatapath(shill_device.logging_tag, arc_device_it.first->second);
-  forwarding_service_->StartIPv6NDPForwarding(
+  forwarding_service_->StartGuestIPv6NDPForwarding(
       shill_device, arc_device_it.first->second.bridge_ifname());
 
   // Only start forwarding multicast inbound traffic if the device is not a

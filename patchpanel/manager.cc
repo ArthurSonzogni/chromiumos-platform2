@@ -243,7 +243,7 @@ void Manager::OnShillDefaultLogicalDeviceChanged(
       StopIPv6NDPForwarding(*prev_device, nsinfo.host_ifname);
     }
     if (new_device) {
-      StartIPv6NDPForwarding(*new_device, nsinfo.host_ifname);
+      StartGuestIPv6NDPForwarding(*new_device, nsinfo.host_ifname);
 
       // Disable and re-enable IPv6. This is necessary to trigger SLAAC in the
       // kernel to send RS. Add a delay for the forwarding to be set up.
@@ -294,7 +294,7 @@ void Manager::OnShillDefaultPhysicalDeviceChanged(
       StopIPv6NDPForwarding(*prev_device, nsinfo.host_ifname);
     }
     if (new_device) {
-      StartIPv6NDPForwarding(*new_device, nsinfo.host_ifname);
+      StartGuestIPv6NDPForwarding(*new_device, nsinfo.host_ifname);
 
       // Disable and re-enable IPv6. This is necessary to trigger SLAAC in the
       // kernel to send RS. Add a delay for the forwarding to be set up.
@@ -357,7 +357,7 @@ void Manager::OnShillDevicesChanged(
       if (nsinfo.static_ipv6_config.has_value()) {
         continue;
       }
-      StartIPv6NDPForwarding(device, nsinfo.host_ifname);
+      StartGuestIPv6NDPForwarding(device, nsinfo.host_ifname);
       base::SingleThreadTaskRunner::GetCurrentDefault()->PostDelayedTask(
           FROM_HERE,
           base::BindOnce(&Manager::RestartIPv6, weak_factory_.GetWeakPtr(),
@@ -758,7 +758,7 @@ ConnectNamespaceResponse Manager::ConnectNamespace(
 
   // Start forwarding for IPv6.
   if (!nsinfo.static_ipv6_config.has_value() && current_outbound_device) {
-    StartIPv6NDPForwarding(*current_outbound_device, nsinfo.host_ifname);
+    StartGuestIPv6NDPForwarding(*current_outbound_device, nsinfo.host_ifname);
     base::SingleThreadTaskRunner::GetCurrentDefault()->PostDelayedTask(
         FROM_HERE,
         base::BindOnce(&Manager::RestartIPv6, weak_factory_.GetWeakPtr(),
@@ -955,10 +955,11 @@ void Manager::SendGuestMessage(const GuestMessage& msg) {
   mcast_proxy_.SendControlMessage(cm);
 }
 
-void Manager::StartIPv6NDPForwarding(const ShillClient::Device& shill_device,
-                                     std::string_view ifname_virtual,
-                                     std::optional<int> mtu,
-                                     std::optional<int> hop_limit) {
+void Manager::StartGuestIPv6NDPForwarding(
+    const ShillClient::Device& shill_device,
+    std::string_view ifname_virtual,
+    std::optional<int> mtu,
+    std::optional<int> hop_limit) {
   if (shill_device.ifname.empty() || ifname_virtual.empty()) {
     return;
   }
@@ -966,7 +967,20 @@ void Manager::StartIPv6NDPForwarding(const ShillClient::Device& shill_device,
   // TODO(b/325359902): Change GuestIPv6Service interface to take
   // std::string_view and delete conversion here.
   ipv6_svc_.StartForwarding(shill_device, std::string(ifname_virtual), mtu,
-                            hop_limit);
+                            hop_limit, /*downlink_is_tethering=*/false);
+}
+
+void Manager::StartTetheringIPv6NDPForwarding(
+    const ShillClient::Device& shill_device,
+    std::string_view ifname_virtual,
+    std::optional<int> mtu,
+    std::optional<int> hop_limit) {
+  if (shill_device.ifname.empty() || ifname_virtual.empty()) {
+    return;
+  }
+
+  ipv6_svc_.StartForwarding(shill_device, std::string(ifname_virtual), mtu,
+                            hop_limit, /*downlink_is_tethering=*/true);
 }
 
 void Manager::StopIPv6NDPForwarding(const ShillClient::Device& shill_device,

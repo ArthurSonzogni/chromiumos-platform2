@@ -209,11 +209,8 @@ DownstreamNetworkService::HandleDownstreamNetworkInfo(
 
   // Start IPv6 guest service on the downstream interface if IPv6 is
   // enabled.
-  // TODO(b/278966909): Prevents neighbor discovery between the downstream
-  // network and other virtual guests and interfaces in the same upstream
-  // group.
   if (info->enable_ipv6 && info->upstream_device) {
-    forwarding_svc_->StartIPv6NDPForwarding(
+    forwarding_svc_->StartTetheringIPv6NDPForwarding(
         *info->upstream_device, info->downstream_ifname, info->mtu,
         CalculateDownstreamCurHopLimit(system_, info->upstream_device->ifname));
   }

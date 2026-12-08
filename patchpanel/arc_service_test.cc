@@ -153,7 +153,7 @@ TEST_F(ArcServiceTest, NotStarted_AddDevice) {
   EXPECT_CALL(datapath_, AddBridge).Times(0);
   EXPECT_CALL(datapath_, StartRoutingDevice).Times(0);
   EXPECT_CALL(datapath_, AddInboundIPv4DNAT).Times(0);
-  EXPECT_CALL(forwarding_service_, StartIPv6NDPForwarding).Times(0);
+  EXPECT_CALL(forwarding_service_, StartGuestIPv6NDPForwarding).Times(0);
   EXPECT_CALL(forwarding_service_, StartMulticastForwarding).Times(0);
   EXPECT_CALL(forwarding_service_, StartBroadcastForwarding).Times(0);
 
@@ -179,7 +179,7 @@ TEST_F(ArcServiceTest, NotStarted_AddRemoveDevice) {
                                                IsShillDevice("eth0"), _))
       .Times(0);
   EXPECT_CALL(datapath_, RemoveBridge(StrEq("arc_eth0"))).Times(0);
-  EXPECT_CALL(forwarding_service_, StartIPv6NDPForwarding).Times(0);
+  EXPECT_CALL(forwarding_service_, StartGuestIPv6NDPForwarding).Times(0);
   EXPECT_CALL(forwarding_service_, StartMulticastForwarding).Times(0);
   EXPECT_CALL(forwarding_service_, StartBroadcastForwarding).Times(0);
 
@@ -217,8 +217,8 @@ TEST_F(ArcServiceTest, VerifyAddrConfigs) {
       .WillOnce(Return(true));
   EXPECT_CALL(datapath_, AddToBridge).WillRepeatedly(Return(true));
   EXPECT_CALL(forwarding_service_,
-              StartIPv6NDPForwarding(IsShillDevice("eth0"), "arc_eth0",
-                                     Eq(std::nullopt), Eq(std::nullopt)));
+              StartGuestIPv6NDPForwarding(IsShillDevice("eth0"), "arc_eth0",
+                                          Eq(std::nullopt), Eq(std::nullopt)));
   EXPECT_CALL(
       forwarding_service_,
       StartMulticastForwarding(IsShillDevice("eth0"), "arc_eth0",
@@ -226,8 +226,8 @@ TEST_F(ArcServiceTest, VerifyAddrConfigs) {
   EXPECT_CALL(forwarding_service_,
               StartBroadcastForwarding(IsShillDevice("eth0"), "arc_eth0"));
   EXPECT_CALL(forwarding_service_,
-              StartIPv6NDPForwarding(IsShillDevice("eth1"), "arc_eth1",
-                                     Eq(std::nullopt), Eq(std::nullopt)));
+              StartGuestIPv6NDPForwarding(IsShillDevice("eth1"), "arc_eth1",
+                                          Eq(std::nullopt), Eq(std::nullopt)));
   EXPECT_CALL(
       forwarding_service_,
       StartMulticastForwarding(IsShillDevice("eth1"), "arc_eth1",
@@ -235,8 +235,8 @@ TEST_F(ArcServiceTest, VerifyAddrConfigs) {
   EXPECT_CALL(forwarding_service_,
               StartBroadcastForwarding(IsShillDevice("eth1"), "arc_eth1"));
   EXPECT_CALL(forwarding_service_,
-              StartIPv6NDPForwarding(IsShillDevice("wlan0"), "arc_wlan0",
-                                     Eq(std::nullopt), Eq(std::nullopt)));
+              StartGuestIPv6NDPForwarding(IsShillDevice("wlan0"), "arc_wlan0",
+                                          Eq(std::nullopt), Eq(std::nullopt)));
   EXPECT_CALL(
       forwarding_service_,
       StartMulticastForwarding(IsShillDevice("wlan0"), "arc_wlan0",
@@ -244,18 +244,18 @@ TEST_F(ArcServiceTest, VerifyAddrConfigs) {
   EXPECT_CALL(forwarding_service_,
               StartBroadcastForwarding(IsShillDevice("wlan0"), "arc_wlan0"));
   EXPECT_CALL(forwarding_service_,
-              StartIPv6NDPForwarding(IsShillDevice("wlan1"), "arc_wlan1",
-                                     Eq(std::nullopt), Eq(std::nullopt)));
+              StartGuestIPv6NDPForwarding(IsShillDevice("wlan1"), "arc_wlan1",
+                                          Eq(std::nullopt), Eq(std::nullopt)));
   EXPECT_CALL(
       forwarding_service_,
       StartMulticastForwarding(IsShillDevice("wlan1"), "arc_wlan1",
                                MulticastForwarder::Direction::kOutboundOnly));
   EXPECT_CALL(forwarding_service_,
               StartBroadcastForwarding(IsShillDevice("wlan1"), "arc_wlan1"));
-  EXPECT_CALL(
-      forwarding_service_,
-      StartIPv6NDPForwarding(IsShillMultiplexedDevice("wwan0", "mbimmux0.1"),
-                             "arc_wwan0", Eq(std::nullopt), Eq(std::nullopt)));
+  EXPECT_CALL(forwarding_service_,
+              StartGuestIPv6NDPForwarding(
+                  IsShillMultiplexedDevice("wwan0", "mbimmux0.1"), "arc_wwan0",
+                  Eq(std::nullopt), Eq(std::nullopt)));
   EXPECT_CALL(forwarding_service_,
               StartMulticastForwarding(
                   IsShillMultiplexedDevice("wwan0", "mbimmux0.1"), "arc_wwan0",
@@ -304,8 +304,8 @@ TEST_F(ArcServiceTest, VerifyAddrOrder) {
   svc->Start(kTestCID);
 
   EXPECT_CALL(forwarding_service_,
-              StartIPv6NDPForwarding(IsShillDevice("wlan0"), "arc_wlan0",
-                                     Eq(std::nullopt), Eq(std::nullopt)));
+              StartGuestIPv6NDPForwarding(IsShillDevice("wlan0"), "arc_wlan0",
+                                          Eq(std::nullopt), Eq(std::nullopt)));
   EXPECT_CALL(
       forwarding_service_,
       StartMulticastForwarding(IsShillDevice("wlan0"), "arc_wlan0",
@@ -316,8 +316,8 @@ TEST_F(ArcServiceTest, VerifyAddrOrder) {
   Mock::VerifyAndClearExpectations(&forwarding_service_);
 
   EXPECT_CALL(forwarding_service_,
-              StartIPv6NDPForwarding(IsShillDevice("eth0"), "arc_eth0",
-                                     Eq(std::nullopt), Eq(std::nullopt)));
+              StartGuestIPv6NDPForwarding(IsShillDevice("eth0"), "arc_eth0",
+                                          Eq(std::nullopt), Eq(std::nullopt)));
   EXPECT_CALL(
       forwarding_service_,
       StartMulticastForwarding(IsShillDevice("eth0"), "arc_eth0",
@@ -338,8 +338,8 @@ TEST_F(ArcServiceTest, VerifyAddrOrder) {
   Mock::VerifyAndClearExpectations(&forwarding_service_);
 
   EXPECT_CALL(forwarding_service_,
-              StartIPv6NDPForwarding(IsShillDevice("eth0"), "arc_eth0",
-                                     Eq(std::nullopt), Eq(std::nullopt)));
+              StartGuestIPv6NDPForwarding(IsShillDevice("eth0"), "arc_eth0",
+                                          Eq(std::nullopt), Eq(std::nullopt)));
   EXPECT_CALL(
       forwarding_service_,
       StartMulticastForwarding(IsShillDevice("eth0"), "arc_eth0",
@@ -357,7 +357,7 @@ TEST_F(ArcServiceTest, StableArcVmMacAddrs) {
   EXPECT_CALL(datapath_, AddBridge(_, Property(&IPv4CIDR::prefix_length, 30)))
       .WillRepeatedly(Return(true));
   EXPECT_CALL(datapath_, AddToBridge).WillRepeatedly(Return(true));
-  EXPECT_CALL(forwarding_service_, StartIPv6NDPForwarding).Times(0);
+  EXPECT_CALL(forwarding_service_, StartGuestIPv6NDPForwarding).Times(0);
   EXPECT_CALL(forwarding_service_, StartMulticastForwarding).Times(0);
   EXPECT_CALL(forwarding_service_, StartBroadcastForwarding).Times(0);
 
@@ -382,7 +382,7 @@ TEST_F(ArcServiceTest, VmImpl_Start) {
       .WillOnce(Return(true));
   EXPECT_CALL(datapath_, AddToBridge(StrEq("arcbr0"), StrEq(kArc0TapIfname)))
       .WillOnce(Return(true));
-  EXPECT_CALL(forwarding_service_, StartIPv6NDPForwarding).Times(0);
+  EXPECT_CALL(forwarding_service_, StartGuestIPv6NDPForwarding).Times(0);
   EXPECT_CALL(forwarding_service_, StartMulticastForwarding).Times(0);
   EXPECT_CALL(forwarding_service_, StartBroadcastForwarding).Times(0);
 
@@ -405,7 +405,7 @@ TEST_F(ArcServiceTest, VmImpl_StartEthernetDevice) {
       .WillOnce(Return(true));
   EXPECT_CALL(datapath_, AddToBridge(StrEq("arcbr0"), StrEq(kArc0TapIfname)))
       .WillOnce(Return(true));
-  EXPECT_CALL(forwarding_service_, StartIPv6NDPForwarding).Times(0);
+  EXPECT_CALL(forwarding_service_, StartGuestIPv6NDPForwarding).Times(0);
   EXPECT_CALL(forwarding_service_, StartMulticastForwarding).Times(0);
   EXPECT_CALL(forwarding_service_, StartBroadcastForwarding).Times(0);
 
@@ -431,8 +431,8 @@ TEST_F(ArcServiceTest, VmImpl_StartEthernetDevice) {
               AddInboundIPv4DNAT(AutoDNATTarget::kArc, IsShillDevice("eth0"),
                                  AnyOfArray(kArcPhysicalGuestIPs)));
   EXPECT_CALL(forwarding_service_,
-              StartIPv6NDPForwarding(IsShillDevice("eth0"), "arc_eth0",
-                                     Eq(std::nullopt), Eq(std::nullopt)));
+              StartGuestIPv6NDPForwarding(IsShillDevice("eth0"), "arc_eth0",
+                                          Eq(std::nullopt), Eq(std::nullopt)));
   EXPECT_CALL(
       forwarding_service_,
       StartMulticastForwarding(IsShillDevice("eth0"), "arc_eth0",
@@ -457,7 +457,7 @@ TEST_F(ArcServiceTest, VmImpl_StartCellularMultiplexedDevice) {
       .WillOnce(Return(true));
   EXPECT_CALL(datapath_, AddToBridge(StrEq("arcbr0"), StrEq(kArc0TapIfname)))
       .WillOnce(Return(true));
-  EXPECT_CALL(forwarding_service_, StartIPv6NDPForwarding).Times(0);
+  EXPECT_CALL(forwarding_service_, StartGuestIPv6NDPForwarding).Times(0);
   EXPECT_CALL(forwarding_service_, StartMulticastForwarding).Times(0);
   EXPECT_CALL(forwarding_service_, StartBroadcastForwarding).Times(0);
 
@@ -484,10 +484,10 @@ TEST_F(ArcServiceTest, VmImpl_StartCellularMultiplexedDevice) {
                              AutoDNATTarget::kArc,
                              IsShillMultiplexedDevice("wwan0", "mbimmux0.1"),
                              AnyOfArray(kArcPhysicalGuestIPs)));
-  EXPECT_CALL(
-      forwarding_service_,
-      StartIPv6NDPForwarding(IsShillMultiplexedDevice("wwan0", "mbimmux0.1"),
-                             "arc_wwan0", Eq(std::nullopt), Eq(std::nullopt)));
+  EXPECT_CALL(forwarding_service_,
+              StartGuestIPv6NDPForwarding(
+                  IsShillMultiplexedDevice("wwan0", "mbimmux0.1"), "arc_wwan0",
+                  Eq(std::nullopt), Eq(std::nullopt)));
   EXPECT_CALL(forwarding_service_,
               StartBroadcastForwarding(
                   IsShillMultiplexedDevice("wwan0", "mbimmux0.1"), "arc_wwan0"))
@@ -513,7 +513,7 @@ TEST_F(ArcServiceTest, VmImpl_StartMultipleDevices) {
       .WillOnce(Return(true));
   EXPECT_CALL(datapath_, AddToBridge(StrEq("arcbr0"), StrEq(kArc0TapIfname)))
       .WillOnce(Return(true));
-  EXPECT_CALL(forwarding_service_, StartIPv6NDPForwarding).Times(0);
+  EXPECT_CALL(forwarding_service_, StartGuestIPv6NDPForwarding).Times(0);
   EXPECT_CALL(forwarding_service_, StartMulticastForwarding).Times(0);
   EXPECT_CALL(forwarding_service_, StartBroadcastForwarding).Times(0);
 
@@ -541,8 +541,8 @@ TEST_F(ArcServiceTest, VmImpl_StartMultipleDevices) {
               AddInboundIPv4DNAT(AutoDNATTarget::kArc, IsShillDevice("eth0"),
                                  AnyOfArray(kArcPhysicalGuestIPs)));
   EXPECT_CALL(forwarding_service_,
-              StartIPv6NDPForwarding(IsShillDevice("eth0"), "arc_eth0",
-                                     Eq(std::nullopt), Eq(std::nullopt)));
+              StartGuestIPv6NDPForwarding(IsShillDevice("eth0"), "arc_eth0",
+                                          Eq(std::nullopt), Eq(std::nullopt)));
   EXPECT_CALL(
       forwarding_service_,
       StartMulticastForwarding(IsShillDevice("eth0"), "arc_eth0",
@@ -569,8 +569,8 @@ TEST_F(ArcServiceTest, VmImpl_StartMultipleDevices) {
               AddInboundIPv4DNAT(AutoDNATTarget::kArc, IsShillDevice("wlan0"),
                                  AnyOfArray(kArcPhysicalGuestIPs)));
   EXPECT_CALL(forwarding_service_,
-              StartIPv6NDPForwarding(IsShillDevice("wlan0"), "arc_wlan0",
-                                     Eq(std::nullopt), Eq(std::nullopt)));
+              StartGuestIPv6NDPForwarding(IsShillDevice("wlan0"), "arc_wlan0",
+                                          Eq(std::nullopt), Eq(std::nullopt)));
   EXPECT_CALL(forwarding_service_,
               StartBroadcastForwarding(IsShillDevice("wlan0"), "arc_wlan0"));
 
@@ -593,8 +593,8 @@ TEST_F(ArcServiceTest, VmImpl_StartMultipleDevices) {
               AddInboundIPv4DNAT(AutoDNATTarget::kArc, IsShillDevice("eth1"),
                                  AnyOfArray(kArcPhysicalGuestIPs)));
   EXPECT_CALL(forwarding_service_,
-              StartIPv6NDPForwarding(IsShillDevice("eth1"), "arc_eth1",
-                                     Eq(std::nullopt), Eq(std::nullopt)));
+              StartGuestIPv6NDPForwarding(IsShillDevice("eth1"), "arc_eth1",
+                                          Eq(std::nullopt), Eq(std::nullopt)));
   EXPECT_CALL(
       forwarding_service_,
       StartMulticastForwarding(IsShillDevice("eth1"), "arc_eth1",
@@ -619,7 +619,7 @@ TEST_F(ArcServiceTest, VmImpl_Stop) {
       .WillOnce(Return(true));
   EXPECT_CALL(datapath_, AddToBridge(StrEq("arcbr0"), StrEq(kArc0TapIfname)))
       .WillOnce(Return(true));
-  EXPECT_CALL(forwarding_service_, StartIPv6NDPForwarding).Times(0);
+  EXPECT_CALL(forwarding_service_, StartGuestIPv6NDPForwarding).Times(0);
   EXPECT_CALL(forwarding_service_, StartMulticastForwarding).Times(0);
   EXPECT_CALL(forwarding_service_, StartBroadcastForwarding).Times(0);
 
@@ -659,7 +659,7 @@ TEST_F(ArcServiceTest, VmImpl_Restart) {
       .WillOnce(Return(true));
   EXPECT_CALL(datapath_, AddToBridge(StrEq("arcbr0"), StrEq(kArc0TapIfname)))
       .WillOnce(Return(true));
-  EXPECT_CALL(forwarding_service_, StartIPv6NDPForwarding).Times(0);
+  EXPECT_CALL(forwarding_service_, StartGuestIPv6NDPForwarding).Times(0);
   EXPECT_CALL(forwarding_service_, StartMulticastForwarding).Times(0);
   EXPECT_CALL(forwarding_service_, StartBroadcastForwarding).Times(0);
 
@@ -685,8 +685,8 @@ TEST_F(ArcServiceTest, VmImpl_Restart) {
               AddInboundIPv4DNAT(AutoDNATTarget::kArc, IsShillDevice("eth0"),
                                  AnyOfArray(kArcPhysicalGuestIPs)));
   EXPECT_CALL(forwarding_service_,
-              StartIPv6NDPForwarding(IsShillDevice("eth0"), "arc_eth0",
-                                     Eq(std::nullopt), Eq(std::nullopt)));
+              StartGuestIPv6NDPForwarding(IsShillDevice("eth0"), "arc_eth0",
+                                          Eq(std::nullopt), Eq(std::nullopt)));
   EXPECT_CALL(
       forwarding_service_,
       StartMulticastForwarding(IsShillDevice("eth0"), "arc_eth0",
@@ -748,8 +748,8 @@ TEST_F(ArcServiceTest, VmImpl_Restart) {
               AddInboundIPv4DNAT(AutoDNATTarget::kArc, IsShillDevice("eth0"),
                                  AnyOfArray(kArcPhysicalGuestIPs)));
   EXPECT_CALL(forwarding_service_,
-              StartIPv6NDPForwarding(IsShillDevice("eth0"), "arc_eth0",
-                                     Eq(std::nullopt), Eq(std::nullopt)));
+              StartGuestIPv6NDPForwarding(IsShillDevice("eth0"), "arc_eth0",
+                                          Eq(std::nullopt), Eq(std::nullopt)));
   EXPECT_CALL(
       forwarding_service_,
       StartMulticastForwarding(IsShillDevice("eth0"), "arc_eth0",
@@ -774,7 +774,7 @@ TEST_F(ArcServiceTest, VmImpl_StopDevice) {
       .WillOnce(Return(true));
   EXPECT_CALL(datapath_, AddToBridge(StrEq("arcbr0"), StrEq(kArc0TapIfname)))
       .WillOnce(Return(true));
-  EXPECT_CALL(forwarding_service_, StartIPv6NDPForwarding).Times(0);
+  EXPECT_CALL(forwarding_service_, StartGuestIPv6NDPForwarding).Times(0);
   EXPECT_CALL(forwarding_service_, StartMulticastForwarding).Times(0);
   EXPECT_CALL(forwarding_service_, StartBroadcastForwarding).Times(0);
 
@@ -800,8 +800,8 @@ TEST_F(ArcServiceTest, VmImpl_StopDevice) {
               AddInboundIPv4DNAT(AutoDNATTarget::kArc, IsShillDevice("eth0"),
                                  AnyOfArray(kArcPhysicalGuestIPs)));
   EXPECT_CALL(forwarding_service_,
-              StartIPv6NDPForwarding(IsShillDevice("eth0"), "arc_eth0",
-                                     Eq(std::nullopt), Eq(std::nullopt)));
+              StartGuestIPv6NDPForwarding(IsShillDevice("eth0"), "arc_eth0",
+                                          Eq(std::nullopt), Eq(std::nullopt)));
   EXPECT_CALL(
       forwarding_service_,
       StartMulticastForwarding(IsShillDevice("eth0"), "arc_eth0",
@@ -912,7 +912,7 @@ TEST_F(ArcServiceTest, VmImpl_DeviceHandler) {
       .WillOnce(Return(true));
   EXPECT_CALL(datapath_, AddToBridge(StrEq("arcbr0"), StrEq(kArc0TapIfname)))
       .WillOnce(Return(true));
-  EXPECT_CALL(forwarding_service_, StartIPv6NDPForwarding).Times(0);
+  EXPECT_CALL(forwarding_service_, StartGuestIPv6NDPForwarding).Times(0);
   EXPECT_CALL(forwarding_service_, StartMulticastForwarding).Times(0);
   EXPECT_CALL(forwarding_service_, StartBroadcastForwarding).Times(0);
 
@@ -928,8 +928,8 @@ TEST_F(ArcServiceTest, VmImpl_DeviceHandler) {
   EXPECT_CALL(datapath_, AddToBridge).WillRepeatedly(Return(true));
 
   EXPECT_CALL(forwarding_service_,
-              StartIPv6NDPForwarding(IsShillDevice("eth0"), "arc_eth0",
-                                     Eq(std::nullopt), Eq(std::nullopt)));
+              StartGuestIPv6NDPForwarding(IsShillDevice("eth0"), "arc_eth0",
+                                          Eq(std::nullopt), Eq(std::nullopt)));
   EXPECT_CALL(
       forwarding_service_,
       StartMulticastForwarding(IsShillDevice("eth0"), "arc_eth0",
@@ -937,8 +937,8 @@ TEST_F(ArcServiceTest, VmImpl_DeviceHandler) {
   EXPECT_CALL(forwarding_service_,
               StartBroadcastForwarding(IsShillDevice("eth0"), "arc_eth0"));
   EXPECT_CALL(forwarding_service_,
-              StartIPv6NDPForwarding(IsShillDevice("wlan0"), "arc_wlan0",
-                                     Eq(std::nullopt), Eq(std::nullopt)));
+              StartGuestIPv6NDPForwarding(IsShillDevice("wlan0"), "arc_wlan0",
+                                          Eq(std::nullopt), Eq(std::nullopt)));
   EXPECT_CALL(
       forwarding_service_,
       StartMulticastForwarding(IsShillDevice("wlan0"), "arc_wlan0",
@@ -966,8 +966,8 @@ TEST_F(ArcServiceTest, VmImpl_DeviceHandler) {
   Mock::VerifyAndClearExpectations(&forwarding_service_);
 
   EXPECT_CALL(forwarding_service_,
-              StartIPv6NDPForwarding(IsShillDevice("wlan0"), "arc_wlan0",
-                                     Eq(std::nullopt), Eq(std::nullopt)));
+              StartGuestIPv6NDPForwarding(IsShillDevice("wlan0"), "arc_wlan0",
+                                          Eq(std::nullopt), Eq(std::nullopt)));
   EXPECT_CALL(
       forwarding_service_,
       StartMulticastForwarding(IsShillDevice("wlan0"), "arc_wlan0",

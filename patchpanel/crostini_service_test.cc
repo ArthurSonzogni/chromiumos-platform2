@@ -132,10 +132,10 @@ TEST_F(CrostiniServiceTest, StartStopCrostiniVM) {
                                        Eq(std::nullopt), Eq(std::nullopt),
                                        Eq(std::nullopt)));
   EXPECT_CALL(*datapath_, AddInboundIPv4DNAT).Times(0);
-  EXPECT_CALL(
-      *forwarding_service_,
-      StartIPv6NDPForwarding(ShillDeviceHasInterfaceName("wlan0"), "vmtap0",
-                             Eq(std::nullopt), Eq(std::nullopt)));
+  EXPECT_CALL(*forwarding_service_,
+              StartGuestIPv6NDPForwarding(ShillDeviceHasInterfaceName("wlan0"),
+                                          "vmtap0", Eq(std::nullopt),
+                                          Eq(std::nullopt)));
   EXPECT_CALL(
       *forwarding_service_,
       StartMulticastForwarding(ShillDeviceHasInterfaceName("wlan0"), "vmtap0",
@@ -209,10 +209,10 @@ TEST_F(CrostiniServiceTest, StartStopBruschettaVM) {
                                        _, Eq(std::nullopt), Eq(std::nullopt),
                                        Eq(std::nullopt)));
   EXPECT_CALL(*datapath_, AddInboundIPv4DNAT).Times(0);
-  EXPECT_CALL(
-      *forwarding_service_,
-      StartIPv6NDPForwarding(ShillDeviceHasInterfaceName("wlan0"), "vmtap0",
-                             Eq(std::nullopt), Eq(std::nullopt)));
+  EXPECT_CALL(*forwarding_service_,
+              StartGuestIPv6NDPForwarding(ShillDeviceHasInterfaceName("wlan0"),
+                                          "vmtap0", Eq(std::nullopt),
+                                          Eq(std::nullopt)));
   EXPECT_CALL(
       *forwarding_service_,
       StartMulticastForwarding(ShillDeviceHasInterfaceName("wlan0"), "vmtap0",
@@ -296,10 +296,10 @@ TEST_F(CrostiniServiceTest, MultipleVMs) {
                                        Eq(std::nullopt), Eq(std::nullopt),
                                        Eq(std::nullopt)));
   EXPECT_CALL(*datapath_, AddInboundIPv4DNAT).Times(0);
-  EXPECT_CALL(
-      *forwarding_service_,
-      StartIPv6NDPForwarding(ShillDeviceHasInterfaceName("wlan0"), "vmtap0",
-                             Eq(std::nullopt), Eq(std::nullopt)));
+  EXPECT_CALL(*forwarding_service_,
+              StartGuestIPv6NDPForwarding(ShillDeviceHasInterfaceName("wlan0"),
+                                          "vmtap0", Eq(std::nullopt),
+                                          Eq(std::nullopt)));
   EXPECT_CALL(
       *forwarding_service_,
       StartMulticastForwarding(ShillDeviceHasInterfaceName("wlan0"), "vmtap0",
@@ -329,10 +329,10 @@ TEST_F(CrostiniServiceTest, MultipleVMs) {
                                        _, Eq(std::nullopt), Eq(std::nullopt),
                                        Eq(std::nullopt)));
   EXPECT_CALL(*datapath_, AddInboundIPv4DNAT).Times(0);
-  EXPECT_CALL(
-      *forwarding_service_,
-      StartIPv6NDPForwarding(ShillDeviceHasInterfaceName("wlan0"), "vmtap1",
-                             Eq(std::nullopt), Eq(std::nullopt)));
+  EXPECT_CALL(*forwarding_service_,
+              StartGuestIPv6NDPForwarding(ShillDeviceHasInterfaceName("wlan0"),
+                                          "vmtap1", Eq(std::nullopt),
+                                          Eq(std::nullopt)));
   EXPECT_CALL(
       *forwarding_service_,
       StartMulticastForwarding(ShillDeviceHasInterfaceName("wlan0"), "vmtap1",
@@ -361,10 +361,10 @@ TEST_F(CrostiniServiceTest, MultipleVMs) {
               StartRoutingDeviceAsUser("vmtap2", TrafficSource::kCrostiniVM, _,
                                        Eq(std::nullopt), Eq(std::nullopt),
                                        Eq(std::nullopt)));
-  EXPECT_CALL(
-      *forwarding_service_,
-      StartIPv6NDPForwarding(ShillDeviceHasInterfaceName("wlan0"), "vmtap2",
-                             Eq(std::nullopt), Eq(std::nullopt)));
+  EXPECT_CALL(*forwarding_service_,
+              StartGuestIPv6NDPForwarding(ShillDeviceHasInterfaceName("wlan0"),
+                                          "vmtap2", Eq(std::nullopt),
+                                          Eq(std::nullopt)));
   EXPECT_CALL(
       *forwarding_service_,
       StartMulticastForwarding(ShillDeviceHasInterfaceName("wlan0"), "vmtap2",
@@ -492,7 +492,7 @@ TEST_F(CrostiniServiceTest, DefaultLogicalDeviceChange) {
                                        _, Eq(std::nullopt), Eq(std::nullopt),
                                        Eq(std::nullopt)));
   EXPECT_CALL(*datapath_, AddInboundIPv4DNAT).Times(0);
-  EXPECT_CALL(*forwarding_service_, StartIPv6NDPForwarding).Times(0);
+  EXPECT_CALL(*forwarding_service_, StartGuestIPv6NDPForwarding).Times(0);
   EXPECT_CALL(*forwarding_service_, StartMulticastForwarding).Times(0);
   EXPECT_CALL(*forwarding_service_, StartBroadcastForwarding).Times(0);
 
@@ -505,10 +505,10 @@ TEST_F(CrostiniServiceTest, DefaultLogicalDeviceChange) {
   ShillClient::Device wlan0_dev;
   wlan0_dev.ifname = "wlan0";
   EXPECT_CALL(*datapath_, AddInboundIPv4DNAT).Times(0);
-  EXPECT_CALL(
-      *forwarding_service_,
-      StartIPv6NDPForwarding(ShillDeviceHasInterfaceName("wlan0"), "vmtap0",
-                             Eq(std::nullopt), Eq(std::nullopt)));
+  EXPECT_CALL(*forwarding_service_,
+              StartGuestIPv6NDPForwarding(ShillDeviceHasInterfaceName("wlan0"),
+                                          "vmtap0", Eq(std::nullopt),
+                                          Eq(std::nullopt)));
   EXPECT_CALL(
       *forwarding_service_,
       StartMulticastForwarding(ShillDeviceHasInterfaceName("wlan0"), "vmtap0",
@@ -516,10 +516,10 @@ TEST_F(CrostiniServiceTest, DefaultLogicalDeviceChange) {
   EXPECT_CALL(
       *forwarding_service_,
       StartBroadcastForwarding(ShillDeviceHasInterfaceName("wlan0"), "vmtap0"));
-  EXPECT_CALL(
-      *forwarding_service_,
-      StartIPv6NDPForwarding(ShillDeviceHasInterfaceName("wlan0"), "vmtap1",
-                             Eq(std::nullopt), Eq(std::nullopt)));
+  EXPECT_CALL(*forwarding_service_,
+              StartGuestIPv6NDPForwarding(ShillDeviceHasInterfaceName("wlan0"),
+                                          "vmtap1", Eq(std::nullopt),
+                                          Eq(std::nullopt)));
   EXPECT_CALL(
       *forwarding_service_,
       StartMulticastForwarding(ShillDeviceHasInterfaceName("wlan0"), "vmtap1",
@@ -559,8 +559,8 @@ TEST_F(CrostiniServiceTest, DefaultLogicalDeviceChange) {
 
   EXPECT_CALL(
       *forwarding_service_,
-      StartIPv6NDPForwarding(ShillDeviceHasInterfaceName("eth0"), "vmtap0",
-                             Eq(std::nullopt), Eq(std::nullopt)));
+      StartGuestIPv6NDPForwarding(ShillDeviceHasInterfaceName("eth0"), "vmtap0",
+                                  Eq(std::nullopt), Eq(std::nullopt)));
   EXPECT_CALL(
       *forwarding_service_,
       StartMulticastForwarding(ShillDeviceHasInterfaceName("eth0"), "vmtap0",
@@ -570,8 +570,8 @@ TEST_F(CrostiniServiceTest, DefaultLogicalDeviceChange) {
       StartBroadcastForwarding(ShillDeviceHasInterfaceName("eth0"), "vmtap0"));
   EXPECT_CALL(
       *forwarding_service_,
-      StartIPv6NDPForwarding(ShillDeviceHasInterfaceName("eth0"), "vmtap1",
-                             Eq(std::nullopt), Eq(std::nullopt)));
+      StartGuestIPv6NDPForwarding(ShillDeviceHasInterfaceName("eth0"), "vmtap1",
+                                  Eq(std::nullopt), Eq(std::nullopt)));
   EXPECT_CALL(
       *forwarding_service_,
       StartMulticastForwarding(ShillDeviceHasInterfaceName("eth0"), "vmtap1",
