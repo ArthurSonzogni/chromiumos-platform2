@@ -4,10 +4,14 @@
 
 #include "init/clobber/clobber_state.h"
 
+#include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
+#include <mntent.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <sys/ioctl.h>
 #include <sys/mount.h>
 #include <sys/stat.h>
@@ -26,6 +30,7 @@
 #include <optional>
 #include <set>
 #include <string>
+#include <string_view>
 #include <unordered_set>
 #include <utility>
 #include <vector>
@@ -34,13 +39,19 @@
 #include <base/files/file_enumerator.h>
 #include <base/files/file_path.h>
 #include <base/files/file_util.h>
+#include <base/files/scoped_file.h>
 #include <base/functional/callback_helpers.h>
 #include <base/logging.h>
+#include <base/posix/eintr_wrapper.h>
+#include <base/posix/safe_strerror.h>
 #include <base/strings/string_number_conversions.h>
 #include <base/strings/string_split.h>
 #include <base/strings/string_util.h>
 #include <base/strings/stringprintf.h>
 #include <base/threading/platform_thread.h>
+#if USE_DEVICE_MAPPER
+#include <brillo/blkdev_utils/device_mapper.h>
+#endif
 #include <brillo/blkdev_utils/get_backing_block_device.h>
 #include <brillo/blkdev_utils/lvm.h>
 #include <brillo/blkdev_utils/storage_device.h>
@@ -59,6 +70,7 @@
 #include "init/clobber/clobber_state_log.h"
 #include "init/encrypted_reboot_vault/encrypted_reboot_vault.h"
 #include "init/libpreservation/preservation.h"
+#include "init/process_killer/process_killer.h"
 #include "init/utils.h"
 
 namespace {
@@ -73,7 +85,16 @@ constexpr char kStatefulClobberLogPath[] = "unencrypted/clobber.log";
 constexpr char kMountEncryptedPath[] = "/usr/sbin/mount-encrypted";
 constexpr char kRollbackFileForPstorePath[] =
     "/var/lib/oobe_config_save/data_for_pstore";
+constexpr char kPstoreDirPath[] = "/sys/fs/pstore";
 constexpr char kPstoreInputPath[] = "/dev/pmsg0";
+constexpr char kRollbackDataPrefix[] = "rollback_data ";
+constexpr char kNoLoginPath[] = "/run/nologin";
+constexpr char kSelfMountsPath[] = "/proc/self/mounts";
+constexpr char kDefaultKeyEncryptedDevice[] =
+    "/dev/mapper/defaultkey_encrypted";
+#if USE_DEVICE_MAPPER
+constexpr char kDefaultKeyEncryptedName[] = "defaultkey_encrypted";
+#endif
 // Keep file names in sync with update_engine prefs.
 const char* kUpdateEnginePrefsFiles[] = {"last-active-ping-day",
                                          "last-roll-call-ping-day"};
@@ -143,14 +164,24 @@ bool BindMountVarAndHome() {
 bool UnmountVarAndHome() {
   std::vector<base::FilePath> targets = {base::FilePath("/var"),
                                          base::FilePath("/home")};
+  auto kill_holders = []() {
+    init::ProcessKiller(/*session=*/false, /*shutdown=*/true,
+                        /*mount_filter=*/"")
+        .KillProcesses(/*files=*/true, /*devices=*/true);
+  };
+  bool all_unmounted = true;
   for (const auto& target : targets) {
-    if (umount(target.value().c_str()) != 0) {
-      PLOG(ERROR) << "Failed to unmount " << target.value();
-      continue;
+    auto try_umount = [&target]() -> int {
+      return umount(target.value().c_str()) == 0 ? 0 : errno;
+    };
+    if (ClobberState::UnmountPathWithRetry(target, try_umount, kill_holders,
+                                           &base::PlatformThread::Sleep)) {
+      LOG(INFO) << "Unmounted " << target.value();
+    } else {
+      all_unmounted = false;
     }
-    LOG(INFO) << "Unmounted " << target.value();
   }
-  return true;
+  return all_unmounted;
 }
 
 bool MountEncryptedStateful() {
@@ -172,7 +203,7 @@ bool MountEncryptedStateful() {
   return true;
 }
 
-void UnmountEncryptedStateful() {
+bool UnmountEncryptedStateful() {
   libstorage::Platform platform;
   // For default-key-stateful layout, encrypted stateful is simply bind mounts
   // from the /mnt/stateful_partition.
@@ -180,10 +211,9 @@ void UnmountEncryptedStateful() {
   // with LVM_STATEFUL_PARTITION enabled.
   if (USE_DEFAULT_KEY_STATEFUL &&
       !platform.IsStatefulLogicalVolumeSupported()) {
-    UnmountVarAndHome();
-    return;
+    return UnmountVarAndHome();
   }
-  ClobberState::UnmountEncryptedStatefulWithRetry(
+  return ClobberState::UnmountEncryptedStatefulWithRetry(
       []() {
         brillo::ProcessImpl umount_encstateful;
         umount_encstateful.AddArg(kMountEncryptedPath);
@@ -193,25 +223,109 @@ void UnmountEncryptedStateful() {
       &base::PlatformThread::Sleep);
 }
 
-void UnmountStateful(const base::FilePath& stateful) {
-  LOG(INFO) << "Unmounting stateful partition";
-  for (int attempts = 0; attempts < 10; ++attempts) {
-    int ret = umount(stateful.value().c_str());
-    if (ret) {
-      // Disambiguate failures from busy or already unmounted stateful partition
-      // from other generic failures.
-      if (errno == EBUSY) {
-        PLOG(ERROR) << "Failed to unmount busy stateful partition";
-        base::PlatformThread::Sleep(base::Milliseconds(200));
-        continue;
-      } else if (errno != EINVAL) {
-        PLOG(ERROR) << "Unable to unmount " << stateful;
-      } else {
-        PLOG(INFO) << "Stateful partition already unmounted";
-      }
-    }
+void KillStatefulHolders(bool* retry_encrypted_unmount) {
+  init::ProcessKiller(/*session=*/false, /*shutdown=*/true,
+                      /*mount_filter=*/"")
+      .KillProcesses(/*files=*/true, /*devices=*/true);
+  if (retry_encrypted_unmount && *retry_encrypted_unmount &&
+      UnmountEncryptedStateful()) {
+    *retry_encrypted_unmount = false;
+  }
+}
+
+void RemoveDefaultKeyEncryptedTargetIfPresent() {
+#if USE_DEVICE_MAPPER
+  if (!base::PathExists(base::FilePath(kDefaultKeyEncryptedDevice))) {
     return;
   }
+  // During self-repair (when StatefulMount::MountStateful() fails to mount and
+  // calls clobber-state before SetLazyTeardownWhenUnused()), DM_DEFERRED_REMOVE
+  // is never set on defaultkey_encrypted, so it keeps holding FMODE_EXCL on the
+  // backing partition even after all holders close. Passing deferred=true
+  // removes it immediately when open_count == 0 and ensures automatic teardown
+  // once any transient opener closes.
+  LOG(INFO) << "Removing device-mapper target " << kDefaultKeyEncryptedName;
+  if (!brillo::DeviceMapper().Remove(kDefaultKeyEncryptedName,
+                                     /*deferred=*/true)) {
+    LOG(WARNING) << "Failed to remove device-mapper target "
+                 << kDefaultKeyEncryptedName;
+  }
+#endif
+}
+
+bool ProbeExclusiveRelease(const base::FilePath& device_path,
+                           bool* retry_encrypted_unmount) {
+  auto try_open_excl = [&device_path]() -> int {
+    base::ScopedFD fd(HANDLE_EINTR(
+        open(device_path.value().c_str(), O_RDONLY | O_EXCL | O_CLOEXEC)));
+    if (fd.is_valid()) {
+      return 0;
+    }
+    return errno;
+  };
+  auto kill_holders = [retry_encrypted_unmount]() {
+    KillStatefulHolders(retry_encrypted_unmount);
+  };
+  return ClobberState::WaitForExclusiveDeviceRelease(
+      device_path, try_open_excl, kill_holders, &base::PlatformThread::Sleep);
+}
+
+bool UnmountStateful(const base::FilePath& stateful,
+                     const base::FilePath& stateful_partition_device,
+                     bool* retry_encrypted_unmount) {
+  LOG(INFO) << "Unmounting stateful partition";
+  base::FilePath mounted_dev = ClobberState::GetMountSourceFromMounts(
+      base::FilePath(kSelfMountsPath), stateful);
+  if (!mounted_dev.empty()) {
+    LOG(INFO) << "Stateful partition mounted from " << mounted_dev.value();
+  }
+
+  auto try_umount = [&stateful]() -> int {
+    return umount(stateful.value().c_str()) == 0 ? 0 : errno;
+  };
+  auto kill_holders = [retry_encrypted_unmount]() {
+    KillStatefulHolders(retry_encrypted_unmount);
+  };
+  if (!ClobberState::UnmountPathWithRetry(stateful, try_umount, kill_holders,
+                                          &base::PlatformThread::Sleep)) {
+    return false;
+  }
+
+  const base::FilePath dk_device(kDefaultKeyEncryptedDevice);
+  if (!mounted_dev.empty() && mounted_dev.IsAbsolute()) {
+    if (!ProbeExclusiveRelease(mounted_dev, retry_encrypted_unmount)) {
+      return false;
+    }
+    if (mounted_dev == dk_device && !stateful_partition_device.empty()) {
+      RemoveDefaultKeyEncryptedTargetIfPresent();
+      if (!ProbeExclusiveRelease(stateful_partition_device,
+                                 retry_encrypted_unmount)) {
+        return false;
+      }
+    }
+  } else if (!stateful_partition_device.empty()) {
+    // If /mnt/stateful_partition was already unmounted (EINVAL) or
+    // /proc/self/mounts could not be read, probe the backing device directly
+    // when safe to do so. On LVM boards, an active thinpool may hold the PV
+    // until RemoveLogicalVolumeStack() runs in ResetStatefulPartition(), which
+    // probes stateful_partition_device after deactivation.
+    if (base::PathExists(dk_device)) {
+      if (!ProbeExclusiveRelease(dk_device, retry_encrypted_unmount)) {
+        return false;
+      }
+      RemoveDefaultKeyEncryptedTargetIfPresent();
+      if (!ProbeExclusiveRelease(stateful_partition_device,
+                                 retry_encrypted_unmount)) {
+        return false;
+      }
+    } else if (!USE_LVM_STATEFUL_PARTITION) {
+      if (!ProbeExclusiveRelease(stateful_partition_device,
+                                 retry_encrypted_unmount)) {
+        return false;
+      }
+    }
+  }
+  return true;
 }
 
 void MoveRollbackFileToPstore() {
@@ -520,6 +634,210 @@ void ClobberState::RemoveVpdKeys() {
   }
 }
 
+// static
+base::FilePath ClobberState::GetMountSourceFromMounts(
+    const base::FilePath& mounts_path, const base::FilePath& mount_target) {
+  base::ScopedFILE mounts_file(fopen(mounts_path.value().c_str(), "re"));
+  if (!mounts_file) {
+    PLOG(WARNING) << "Failed to open " << mounts_path.value();
+    return base::FilePath();
+  }
+
+  const base::FilePath normalized_target =
+      mount_target.StripTrailingSeparators();
+  base::FilePath result;
+  char buffer[4096];
+  struct mntent entry;
+  errno = 0;
+  while (getmntent_r(mounts_file.get(), &entry, buffer, sizeof(buffer))) {
+    if (entry.mnt_dir && entry.mnt_fsname &&
+        base::FilePath(entry.mnt_dir).StripTrailingSeparators() ==
+            normalized_target) {
+      result = base::FilePath(entry.mnt_fsname);
+    }
+    errno = 0;
+  }
+  if (ferror(mounts_file.get())) {
+    PLOG(WARNING) << "Failed to read " << mounts_path.value();
+  }
+  return result;
+}
+
+// static
+bool ClobberState::UnmountPathWithRetry(
+    const base::FilePath& target,
+    const std::function<int()>& try_umount,
+    const std::function<void()>& kill_holders,
+    const std::function<void(base::TimeDelta)>& sleep_fn) {
+  // Retry for ~2s, waiting ~1s before killing holders so normal teardown can
+  // settle without unnecessary SIGTERM/SIGKILL.
+  constexpr int kMaxUmountAttempts = 10;
+  constexpr base::TimeDelta kRetryDelay = base::Milliseconds(200);
+  for (int attempt = 1; attempt <= kMaxUmountAttempts; ++attempt) {
+    int err = try_umount();
+    if (err == 0) {
+      return true;
+    }
+    if (err == EINVAL) {
+      LOG(INFO) << target.value() << " already unmounted";
+      return true;
+    }
+    if (err == EBUSY) {
+      LOG(WARNING) << "Failed to unmount busy " << target.value()
+                   << " (attempt " << attempt << "/" << kMaxUmountAttempts
+                   << ")";
+      if (attempt == 6) {
+        std::string msg = base::StringPrintf(
+            "%s umount still EBUSY (attempt %d/%d); invoking ProcessKiller",
+            target.value().c_str(), attempt, kMaxUmountAttempts);
+        LOG(WARNING) << msg;
+        init::LogToKmsg(msg);
+        kill_holders();
+      }
+      if (attempt < kMaxUmountAttempts) {
+        sleep_fn(kRetryDelay);
+      }
+      continue;
+    }
+    std::string msg = base::StringPrintf("Unable to unmount %s: %s (errno=%d)",
+                                         target.value().c_str(),
+                                         base::safe_strerror(err).c_str(), err);
+    LOG(ERROR) << msg;
+    init::LogToKmsg(msg);
+    return false;
+  }
+  std::string msg =
+      base::StringPrintf("Failed to unmount busy %s after %d attempts",
+                         target.value().c_str(), kMaxUmountAttempts);
+  LOG(ERROR) << msg;
+  init::LogToKmsg(msg);
+  return false;
+}
+
+// static
+bool ClobberState::WaitForExclusiveDeviceRelease(
+    const base::FilePath& device,
+    const std::function<int()>& try_open_excl,
+    const std::function<void()>& kill_holders,
+    const std::function<void(base::TimeDelta)>& sleep_fn) {
+  // Runs after umount() succeeded, so EBUSY on attempt 1 indicates a live
+  // holder (e.g., child mount namespace) or pending DM_DEFERRED_REMOVE; allow
+  // up to ~5s and invoke ProcessKiller on attempts 1 and 11.
+  constexpr int kMaxAttempts = 25;
+  constexpr base::TimeDelta kRetryDelay = base::Milliseconds(200);
+  for (int attempt = 1; attempt <= kMaxAttempts; ++attempt) {
+    int err = try_open_excl();
+    if (err == 0 || err == ENOENT || err == ENXIO) {
+      return true;
+    }
+    if (err != EBUSY) {
+      std::string msg = base::StringPrintf(
+          "Unexpected error probing exclusive access to %s: %s (errno=%d)",
+          device.value().c_str(), base::safe_strerror(err).c_str(), err);
+      LOG(ERROR) << msg;
+      init::LogToKmsg(msg);
+      return false;
+    }
+    if (attempt == 1 || attempt == 11) {
+      std::string msg = base::StringPrintf(
+          "%s still busy after umount (attempt %d/%d); invoking ProcessKiller",
+          device.value().c_str(), attempt, kMaxAttempts);
+      LOG(WARNING) << msg;
+      init::LogToKmsg(msg);
+      kill_holders();
+    }
+    if (attempt < kMaxAttempts) {
+      sleep_fn(kRetryDelay);
+    }
+  }
+  std::string msg = base::StringPrintf("%s remained EBUSY after %d attempts",
+                                       device.value().c_str(), kMaxAttempts);
+  LOG(ERROR) << msg;
+  init::LogToKmsg(msg);
+  return false;
+}
+
+// static
+bool ClobberState::RemoveLogicalVolumeStackWithRetry(
+    const std::function<bool()>& remove_lvm_stack,
+    const std::function<void()>& kill_holders,
+    const std::function<void(base::TimeDelta)>& sleep_fn) {
+  // Runs after umount() succeeded, so deactivation failure on attempt 1
+  // indicates a live holder; retry for ~2s with ProcessKiller on attempts 1
+  // and 6.
+  constexpr int kMaxAttempts = 10;
+  constexpr base::TimeDelta kRetryDelay = base::Milliseconds(200);
+  for (int attempt = 1; attempt <= kMaxAttempts; ++attempt) {
+    if (remove_lvm_stack()) {
+      return true;
+    }
+    if (attempt == 1 || attempt == 6) {
+      std::string msg = base::StringPrintf(
+          "Failed to deactivate/remove LVM stack (attempt %d/%d); invoking "
+          "ProcessKiller",
+          attempt, kMaxAttempts);
+      LOG(WARNING) << msg;
+      init::LogToKmsg(msg);
+      kill_holders();
+    }
+    if (attempt < kMaxAttempts) {
+      sleep_fn(kRetryDelay);
+    }
+  }
+  std::string msg = base::StringPrintf(
+      "Failed to deactivate/remove LVM stack after %d attempts", kMaxAttempts);
+  LOG(ERROR) << msg;
+  init::LogToKmsg(msg);
+  return false;
+}
+
+// static
+bool ClobberState::PreservePstoreRollbackDataIfPresent(
+    const base::FilePath& pstore_dir, const base::FilePath& pmsg_path) {
+  std::vector<base::FilePath> pmsg_files;
+  base::FileEnumerator enumerator(pstore_dir, /*recursive=*/false,
+                                  base::FileEnumerator::FILES,
+                                  "pmsg-ramoops-*");
+  for (base::FilePath path = enumerator.Next(); !path.empty();
+       path = enumerator.Next()) {
+    pmsg_files.push_back(std::move(path));
+  }
+  std::sort(pmsg_files.begin(), pmsg_files.end());
+
+  for (const base::FilePath& pstore_file : pmsg_files) {
+    std::string contents;
+    if (!base::ReadFileToString(pstore_file, &contents)) {
+      PLOG(WARNING) << "Failed to read pstore file " << pstore_file.value();
+      continue;
+    }
+    std::vector<std::string_view> matching_lines;
+    for (std::string_view line :
+         base::SplitStringPiece(contents, "\n", base::KEEP_WHITESPACE,
+                                base::SPLIT_WANT_NONEMPTY)) {
+      if (base::StartsWith(line, kRollbackDataPrefix)) {
+        matching_lines.push_back(line);
+      }
+    }
+    if (matching_lines.empty()) {
+      continue;
+    }
+    std::string payload = base::JoinString(matching_lines, "\n") + "\n";
+    if (!base::AppendToFile(pmsg_path, payload)) {
+      if (errno == ENOENT) {
+        PLOG(WARNING) << "Could not preserve rollback data because "
+                      << pmsg_path.value() << " does not exist.";
+      } else {
+        PLOG(ERROR) << "Failed to preserve rollback data to "
+                    << pmsg_path.value();
+      }
+      return false;
+    }
+    LOG(INFO) << "Preserved rollback data from " << pstore_file.value();
+    return true;
+  }
+  return false;
+}
+
 ClobberState::ClobberState(const Arguments& args,
                            std::unique_ptr<crossystem::Crossystem> cros_system,
                            std::unique_ptr<ClobberUi> ui,
@@ -531,8 +849,7 @@ ClobberState::ClobberState(const Arguments& args,
       stateful_(kStatefulPath),
       root_path_("/"),
       clobber_lvm_(std::move(clobber_lvm)),
-      clobber_wipe_(std::move(clobber_wipe)),
-      weak_ptr_factory_(this) {}
+      clobber_wipe_(std::move(clobber_wipe)) {}
 
 std::vector<base::FilePath> ClobberState::GetPreservedFilesList() {
   std::optional<int> debug_build =
@@ -662,6 +979,14 @@ int ClobberState::Run() {
 
   LOG(INFO) << "Beginning clobber-state run";
 
+  // Signal early that the device is wiping so udev-triggered helpers such as
+  // usb_bouncer exit before spawning sandboxed mount namespaces.
+  if (!args_.factory_wipe) {
+    if (!brillo::TouchFile(base::FilePath(kNoLoginPath))) {
+      LOG(WARNING) << "Failed to create " << kNoLoginPath;
+    }
+  }
+
   // As we move factory wiping from release image to factory test image,
   // clobber-state will be invoked directly under a tmpfs. GetRootDevice cannot
   // report correct output under such a situation. Therefore, the output is
@@ -768,13 +1093,23 @@ int ClobberState::Run() {
     LOG(ERROR) << "Preserving files failed with code " << ret;
   }
 
+  bool retry_encrypted_unmount = false;
   if (encrypted_stateful_mounted) {
     // Preserve a rollback data file separately as it's sensitive and must not
     // be stored unencrypted on the hard drive.
     if (args_.rollback_wipe) {
       MoveRollbackFileToPstore();
     }
-    UnmountEncryptedStateful();
+    if (!UnmountEncryptedStateful()) {
+      retry_encrypted_unmount = true;
+      KillStatefulHolders(&retry_encrypted_unmount);
+    }
+  } else if (args_.rollback_wipe) {
+    // On a retry boot after a fail-closed abort, the TPM may already be
+    // cleared so encrypted stateful cannot be mounted; re-preserve rollback
+    // data from pstore so it survives the upcoming reboot.
+    PreservePstoreRollbackDataIfPresent(base::FilePath(kPstoreDirPath),
+                                        base::FilePath(kPstoreInputPath));
   }
 
   brillo::ProcessImpl log_preserve;
@@ -820,8 +1155,22 @@ int ClobberState::Run() {
   AttemptSwitchToFastWipe(
       clobber_wipe_->IsRotational(wipe_info_.stateful_partition_device));
 
-  // Make sure the stateful partition has been unmounted.
-  UnmountStateful(stateful_);
+  auto fail_closed = [&](const std::string& msg, int exit_code) {
+    LOG(ERROR) << msg;
+    init::LogToKmsg(msg);
+    relocate_clobber_state_log.ReplaceClosure(base::DoNothing());
+    if (!args_.factory_wipe) {
+      Reboot();
+    }
+    return exit_code;
+  };
+
+  // Make sure the stateful partition has been unmounted and released.
+  if (!UnmountStateful(stateful_, wipe_info_.stateful_partition_device,
+                       &retry_encrypted_unmount)) {
+    return fail_closed(
+        "Stateful partition could not be unmounted/released; aborting wipe", 1);
+  }
 
   // Ready for wiping.
   clobber_wipe_->SetPartitionInfo(partitions_);
@@ -833,9 +1182,7 @@ int ClobberState::Run() {
                << wipe_info_.cros_metadata_device.value();
   }
 
-  base::ScopedClosureRunner reset_stateful(base::BindOnce(
-      &ClobberState::ResetStatefulPartition, weak_ptr_factory_.GetWeakPtr()));
-
+  bool need_reset_stateful = true;
   if (args_.preserve_lvs) {
     dlcservice::PartitionSlot slot =
         wipe_info_.active_kernel_partition == partitions_.kernel_a
@@ -849,11 +1196,18 @@ int ClobberState::Run() {
                    << "(falling back to default LVM stateful wipe).";
     } else {
       LOG(INFO) << "Preserve logical volumes, skipping device level wipe.";
-      reset_stateful.ReplaceClosure(base::DoNothing());
+      need_reset_stateful = false;
     }
   }
 
-  reset_stateful.RunAndReset();
+  if (need_reset_stateful &&
+      !ResetStatefulPartition(&retry_encrypted_unmount)) {
+    return fail_closed(
+        base::StringPrintf(
+            "Failed to wipe stateful partition %s; aborting clobber",
+            wipe_info_.stateful_partition_device.value().c_str()),
+        1);
+  }
 
   // `preserve_lvs` precedence check over creating a blank LVM setup.
   std::optional<base::FilePath> new_stateful_filesystem_device;
@@ -868,40 +1222,46 @@ int ClobberState::Run() {
     // Set up the stateful filesystem on top of the stateful partition.
     new_stateful_filesystem_device = wipe_info_.stateful_partition_device;
   }
-  if (new_stateful_filesystem_device) {
-    wipe_info_.stateful_filesystem_device = *new_stateful_filesystem_device;
-  } else {
-    LOG(ERROR) << "Unable to create stateful device";
-    // Give an empty value, we are going to fail all the following steps and
-    // reach reboot.
-    wipe_info_.stateful_filesystem_device = base::FilePath("");
+  if (!new_stateful_filesystem_device ||
+      new_stateful_filesystem_device->empty()) {
+    return fail_closed("Unable to create stateful device; aborting clobber", 1);
   }
+  wipe_info_.stateful_filesystem_device = *new_stateful_filesystem_device;
 
   // If the chromeos metadata partition cannot be formatted (eg. due to open
-  // files), reboot and let the next boot repair the device. This prevents the
-  // device from falling back to the legacy layout. The stateful partition will
-  // already be wiped at this point so the next boot will be able to reset both
-  // filesystems.
+  // files), fail closed so the next boot can repair the device without falling
+  // back to the legacy layout. The stateful partition is already wiped at this
+  // point so the next boot will be able to reset both filesystems.
   if (USE_DEFAULT_KEY_STATEFUL && args_.default_key_migration_wipe) {
     ret = CreateFileSystem(wipe_info_.cros_metadata_device.value());
-    if (ret) {
-      LOG(ERROR) << "Unable to create stateful file system. Error code: "
-                 << ret;
-      Reboot();
-      return ret;
+    if (ret != 0) {
+      return fail_closed(
+          base::StringPrintf(
+              "Unable to create metadata file system on %s. Error code: %d",
+              wipe_info_.cros_metadata_device.value().c_str(), ret),
+          ret);
     }
   }
 
   ret = CreateFileSystem(wipe_info_.stateful_filesystem_device.value());
-  if (ret) {
-    LOG(ERROR) << "Unable to create stateful file system. Error code: " << ret;
+  if (ret != 0) {
+    return fail_closed(
+        base::StringPrintf(
+            "Unable to create stateful file system on %s. Error code: %d",
+            wipe_info_.stateful_filesystem_device.value().c_str(), ret),
+        ret);
   }
 
   // Mount the fresh image for last minute additions.
   if (mount(wipe_info_.stateful_filesystem_device.value().c_str(),
             stateful_.value().c_str(), "ext4", 0, nullptr) != 0) {
-    PLOG(ERROR) << "Unable to mount stateful partition at "
-                << stateful_.value();
+    int err = errno;
+    return fail_closed(
+        base::StringPrintf(
+            "Unable to mount stateful partition %s at %s: %s (errno=%d)",
+            wipe_info_.stateful_filesystem_device.value().c_str(),
+            stateful_.value().c_str(), base::safe_strerror(err).c_str(), err),
+        1);
   }
 
   if (base::PathExists(preserved_tar_file)) {
@@ -1210,18 +1570,35 @@ void ClobberState::Reboot() {
   LOG(ERROR) << "Requesting reboot failed with failure code " << ret;
 }
 
-void ClobberState::ResetStatefulPartition() {
+bool ClobberState::ResetStatefulPartition(bool* retry_encrypted_unmount) {
   // Attempt to remove the logical volume stack unconditionally: this covers the
   // situation where a device may rollback to a version that doesn't support
   // the LVM stateful partition setup.
   if (clobber_lvm_) {
-    clobber_lvm_->RemoveLogicalVolumeStack(
-        wipe_info_.stateful_partition_device);
+    auto remove_lvm_stack = [this]() {
+      return clobber_lvm_->RemoveLogicalVolumeStack(
+          wipe_info_.stateful_partition_device);
+    };
+    auto kill_holders = [retry_encrypted_unmount]() {
+      KillStatefulHolders(retry_encrypted_unmount);
+    };
+    if (!RemoveLogicalVolumeStackWithRetry(remove_lvm_stack, kill_holders,
+                                           &base::PlatformThread::Sleep)) {
+      return false;
+    }
+  }
+
+  if (!wipe_info_.stateful_partition_device.empty() &&
+      !ProbeExclusiveRelease(wipe_info_.stateful_partition_device,
+                             retry_encrypted_unmount)) {
+    return false;
   }
 
   // Destroy user data: wipe the stateful partition.
   if (!clobber_wipe_->WipeDevice(wipe_info_.stateful_partition_device)) {
     LOG(ERROR) << "Unable to wipe device "
                << wipe_info_.stateful_partition_device.value();
+    return false;
   }
+  return true;
 }

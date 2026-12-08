@@ -4,6 +4,7 @@
 
 #include "init/clobber/clobber_state.h"
 
+#include <errno.h>
 #include <limits.h>
 #include <stdlib.h>
 #include <sys/sysmacros.h>
@@ -1420,4 +1421,350 @@ TEST(UnmountEncryptedStatefulWithRetry, FailsAfterMaxAttempts) {
       [&](base::TimeDelta) { ++sleep_count; }));
   EXPECT_EQ(attempts, 10);
   EXPECT_EQ(sleep_count, 9);
+}
+
+TEST(GetMountSourceFromMounts, LayoutsAndEscapes) {
+  base::ScopedTempDir temp_dir;
+  ASSERT_TRUE(temp_dir.CreateUniqueTempDir());
+  base::FilePath mounts_path = temp_dir.GetPath().Append("mounts");
+  const std::string mounts =
+      "/dev/sda3 / ext2 ro 0 0\n"
+      "/dev/sda1 /mnt/stateful_zero ext4 rw 0 0\n"
+      "/dev/mmcblk1p1 /mnt/stateful_one ext4 rw,nosuid,seclabel 0 0\n"
+      "/dev/mapper/0123456789ABCDEF-unencrypted /mnt/stateful_two ext4 rw 0 0\n"
+      "/dev/0123456789ABCDEF/unencrypted /mnt/stateful_lvm ext4 rw 0 0\n"
+      "/dev/mapper/defaultkey_encrypted /mnt/stateful_dk ext4 rw 0 0\n"
+      "/dev/nvme0n1p1 /mnt/my\\040stateful ext4 rw 0 0\n";
+  ASSERT_TRUE(base::WriteFile(mounts_path, mounts));
+
+  EXPECT_EQ(ClobberState::GetMountSourceFromMounts(
+                mounts_path, base::FilePath("/mnt/stateful_zero")),
+            base::FilePath("/dev/sda1"));
+  EXPECT_EQ(ClobberState::GetMountSourceFromMounts(
+                mounts_path, base::FilePath("/mnt/stateful_one")),
+            base::FilePath("/dev/mmcblk1p1"));
+  EXPECT_EQ(ClobberState::GetMountSourceFromMounts(
+                mounts_path, base::FilePath("/mnt/stateful_two")),
+            base::FilePath("/dev/mapper/0123456789ABCDEF-unencrypted"));
+  EXPECT_EQ(ClobberState::GetMountSourceFromMounts(
+                mounts_path, base::FilePath("/mnt/stateful_lvm")),
+            base::FilePath("/dev/0123456789ABCDEF/unencrypted"));
+  EXPECT_EQ(ClobberState::GetMountSourceFromMounts(
+                mounts_path, base::FilePath("/mnt/stateful_dk/")),
+            base::FilePath("/dev/mapper/defaultkey_encrypted"));
+  EXPECT_EQ(ClobberState::GetMountSourceFromMounts(
+                mounts_path, base::FilePath("/mnt/my stateful")),
+            base::FilePath("/dev/nvme0n1p1"));
+}
+
+TEST(GetMountSourceFromMounts, MultipleMountsReturnsLast) {
+  base::ScopedTempDir temp_dir;
+  ASSERT_TRUE(temp_dir.CreateUniqueTempDir());
+  base::FilePath mounts_path = temp_dir.GetPath().Append("mounts");
+  const std::string mounts =
+      "/dev/mmcblk1p1 /mnt/stateful_partition ext4 rw 0 0\n"
+      "/dev/mapper/defaultkey_encrypted /mnt/stateful_partition ext4 rw 0 0\n";
+  ASSERT_TRUE(base::WriteFile(mounts_path, mounts));
+
+  EXPECT_EQ(ClobberState::GetMountSourceFromMounts(
+                mounts_path, base::FilePath("/mnt/stateful_partition")),
+            base::FilePath("/dev/mapper/defaultkey_encrypted"));
+}
+
+TEST(GetMountSourceFromMounts, MissingFileAndNonMatching) {
+  base::ScopedTempDir temp_dir;
+  ASSERT_TRUE(temp_dir.CreateUniqueTempDir());
+  EXPECT_TRUE(ClobberState::GetMountSourceFromMounts(
+                  temp_dir.GetPath().Append("missing_mounts"),
+                  base::FilePath("/mnt/stateful_partition"))
+                  .empty());
+
+  base::FilePath mounts_path = temp_dir.GetPath().Append("mounts");
+  const std::string mounts =
+      "# comment\n"
+      "/dev/sda1 /var ext4 rw 0 0\n";
+  ASSERT_TRUE(base::WriteFile(mounts_path, mounts));
+
+  EXPECT_TRUE(ClobberState::GetMountSourceFromMounts(
+                  mounts_path, base::FilePath("/mnt/stateful_partition"))
+                  .empty());
+  EXPECT_TRUE(ClobberState::GetMountSourceFromMounts(
+                  mounts_path, base::FilePath("/mnt/nonexistent"))
+                  .empty());
+}
+
+TEST(WaitForExclusiveDeviceRelease, SucceedsImmediately) {
+  int probes = 0;
+  int kills = 0;
+  std::vector<base::TimeDelta> sleeps;
+  EXPECT_TRUE(ClobberState::WaitForExclusiveDeviceRelease(
+      base::FilePath("/dev/nvme0n1p1"),
+      [&]() {
+        ++probes;
+        return 0;
+      },
+      [&]() { ++kills; },
+      [&](base::TimeDelta delay) { sleeps.push_back(delay); }));
+  EXPECT_EQ(probes, 1);
+  EXPECT_EQ(kills, 0);
+  EXPECT_TRUE(sleeps.empty());
+}
+
+TEST(WaitForExclusiveDeviceRelease, SucceedsOnEnoent) {
+  int probes = 0;
+  int kills = 0;
+  int sleeps = 0;
+  EXPECT_TRUE(ClobberState::WaitForExclusiveDeviceRelease(
+      base::FilePath("/dev/mapper/defaultkey_encrypted"),
+      [&]() {
+        ++probes;
+        return ENOENT;
+      },
+      [&]() { ++kills; }, [&](base::TimeDelta) { ++sleeps; }));
+  EXPECT_EQ(probes, 1);
+  EXPECT_EQ(kills, 0);
+  EXPECT_EQ(sleeps, 0);
+}
+
+TEST(WaitForExclusiveDeviceRelease, SucceedsOnEnxio) {
+  int probes = 0;
+  int kills = 0;
+  int sleeps = 0;
+  EXPECT_TRUE(ClobberState::WaitForExclusiveDeviceRelease(
+      base::FilePath("/dev/mapper/defaultkey_encrypted"),
+      [&]() {
+        ++probes;
+        return ENXIO;
+      },
+      [&]() { ++kills; }, [&](base::TimeDelta) { ++sleeps; }));
+  EXPECT_EQ(probes, 1);
+  EXPECT_EQ(kills, 0);
+  EXPECT_EQ(sleeps, 0);
+}
+
+TEST(WaitForExclusiveDeviceRelease, BusyThenSucceedsAfterKills) {
+  int probes = 0;
+  std::vector<int> kill_attempts;
+  std::vector<base::TimeDelta> sleeps;
+  EXPECT_TRUE(ClobberState::WaitForExclusiveDeviceRelease(
+      base::FilePath("/dev/nvme0n1p1"),
+      [&]() {
+        ++probes;
+        return probes <= 12 ? EBUSY : 0;
+      },
+      [&]() { kill_attempts.push_back(probes - 1); },
+      [&](base::TimeDelta delay) { sleeps.push_back(delay); }));
+  EXPECT_EQ(probes, 13);
+  EXPECT_EQ(kill_attempts, (std::vector<int>{0, 10}));
+  ASSERT_EQ(sleeps.size(), 12);
+  EXPECT_EQ(sleeps[0], base::Milliseconds(200));
+  EXPECT_EQ(sleeps[11], base::Milliseconds(200));
+}
+
+TEST(WaitForExclusiveDeviceRelease, FailsFastOnUnexpectedErrno) {
+  int probes = 0;
+  int kills = 0;
+  int sleeps = 0;
+  EXPECT_FALSE(ClobberState::WaitForExclusiveDeviceRelease(
+      base::FilePath("/dev/nvme0n1p1"),
+      [&]() {
+        ++probes;
+        return EACCES;
+      },
+      [&]() { ++kills; }, [&](base::TimeDelta) { ++sleeps; }));
+  EXPECT_EQ(probes, 1);
+  EXPECT_EQ(kills, 0);
+  EXPECT_EQ(sleeps, 0);
+}
+
+TEST(WaitForExclusiveDeviceRelease, FailsAfterMaxAttempts) {
+  int probes = 0;
+  std::vector<int> kill_attempts;
+  int sleeps = 0;
+  EXPECT_FALSE(ClobberState::WaitForExclusiveDeviceRelease(
+      base::FilePath("/dev/nvme0n1p1"),
+      [&]() {
+        ++probes;
+        return EBUSY;
+      },
+      [&]() { kill_attempts.push_back(probes - 1); },
+      [&](base::TimeDelta) { ++sleeps; }));
+  EXPECT_EQ(probes, 25);
+  EXPECT_EQ(kill_attempts, (std::vector<int>{0, 10}));
+  EXPECT_EQ(sleeps, 24);
+}
+
+TEST(PreservePstoreRollbackDataIfPresent, PreservesRollbackLine) {
+  base::ScopedTempDir temp_dir;
+  ASSERT_TRUE(temp_dir.CreateUniqueTempDir());
+  base::FilePath pstore_dir = temp_dir.GetPath().Append("pstore");
+  ASSERT_TRUE(base::CreateDirectory(pstore_dir));
+  base::FilePath pmsg = temp_dir.GetPath().Append("pmsg0");
+  ASSERT_TRUE(base::WriteFile(pmsg, "existing_line\n"));
+
+  ASSERT_TRUE(
+      base::WriteFile(pstore_dir.Append("pmsg-ramoops-0"), "unrelated log\n"));
+  ASSERT_TRUE(base::WriteFile(pstore_dir.Append("pmsg-ramoops-1"),
+                              "some_prefix\nrollback_data DEADBEEF\nother\n"));
+  ASSERT_TRUE(base::WriteFile(pstore_dir.Append("console-ramoops-0"),
+                              "rollback_data IGNORED\n"));
+
+  EXPECT_TRUE(
+      ClobberState::PreservePstoreRollbackDataIfPresent(pstore_dir, pmsg));
+
+  std::string pmsg_contents;
+  ASSERT_TRUE(base::ReadFileToString(pmsg, &pmsg_contents));
+  EXPECT_EQ(pmsg_contents, "existing_line\nrollback_data DEADBEEF\n");
+}
+
+TEST(PreservePstoreRollbackDataIfPresent, ReturnsFalseWhenNoDataOrMissingPmsg) {
+  base::ScopedTempDir temp_dir;
+  ASSERT_TRUE(temp_dir.CreateUniqueTempDir());
+  base::FilePath pstore_dir = temp_dir.GetPath().Append("pstore");
+  ASSERT_TRUE(base::CreateDirectory(pstore_dir));
+  base::FilePath pmsg = temp_dir.GetPath().Append("pmsg0");
+  ASSERT_TRUE(base::WriteFile(pmsg, ""));
+
+  ASSERT_TRUE(base::WriteFile(pstore_dir.Append("pmsg-ramoops-0"),
+                              "no rollback here\n"));
+  EXPECT_FALSE(
+      ClobberState::PreservePstoreRollbackDataIfPresent(pstore_dir, pmsg));
+
+  ASSERT_TRUE(base::WriteFile(pstore_dir.Append("pmsg-ramoops-0"),
+                              "rollback_data ABCD\n"));
+  EXPECT_FALSE(ClobberState::PreservePstoreRollbackDataIfPresent(
+      pstore_dir, temp_dir.GetPath().Append("missing_pmsg")));
+}
+
+TEST(UnmountPathWithRetry, SucceedsImmediately) {
+  int attempts = 0;
+  int kills = 0;
+  int sleeps = 0;
+  EXPECT_TRUE(ClobberState::UnmountPathWithRetry(
+      base::FilePath("/mnt/stateful_partition"),
+      [&]() {
+        ++attempts;
+        return 0;
+      },
+      [&]() { ++kills; }, [&](base::TimeDelta) { ++sleeps; }));
+  EXPECT_EQ(attempts, 1);
+  EXPECT_EQ(kills, 0);
+  EXPECT_EQ(sleeps, 0);
+}
+
+TEST(UnmountPathWithRetry, SucceedsOnEinval) {
+  int attempts = 0;
+  int kills = 0;
+  int sleeps = 0;
+  EXPECT_TRUE(ClobberState::UnmountPathWithRetry(
+      base::FilePath("/var"),
+      [&]() {
+        ++attempts;
+        return EINVAL;
+      },
+      [&]() { ++kills; }, [&](base::TimeDelta) { ++sleeps; }));
+  EXPECT_EQ(attempts, 1);
+  EXPECT_EQ(kills, 0);
+  EXPECT_EQ(sleeps, 0);
+}
+
+TEST(UnmountPathWithRetry, BusyThenSucceedsAfterKill) {
+  int attempts = 0;
+  std::vector<int> kill_attempts;
+  std::vector<base::TimeDelta> sleeps;
+  EXPECT_TRUE(ClobberState::UnmountPathWithRetry(
+      base::FilePath("/mnt/stateful_partition"),
+      [&]() {
+        ++attempts;
+        return attempts <= 6 ? EBUSY : 0;
+      },
+      [&]() { kill_attempts.push_back(attempts - 1); },
+      [&](base::TimeDelta delay) { sleeps.push_back(delay); }));
+  EXPECT_EQ(attempts, 7);
+  EXPECT_EQ(kill_attempts, (std::vector<int>{5}));
+  ASSERT_EQ(sleeps.size(), 6);
+  EXPECT_EQ(sleeps[0], base::Milliseconds(200));
+  EXPECT_EQ(sleeps[5], base::Milliseconds(200));
+}
+
+TEST(UnmountPathWithRetry, FailsFastOnUnexpectedErrno) {
+  int attempts = 0;
+  int kills = 0;
+  int sleeps = 0;
+  EXPECT_FALSE(ClobberState::UnmountPathWithRetry(
+      base::FilePath("/mnt/stateful_partition"),
+      [&]() {
+        ++attempts;
+        return EPERM;
+      },
+      [&]() { ++kills; }, [&](base::TimeDelta) { ++sleeps; }));
+  EXPECT_EQ(attempts, 1);
+  EXPECT_EQ(kills, 0);
+  EXPECT_EQ(sleeps, 0);
+}
+
+TEST(UnmountPathWithRetry, FailsAfterMaxAttempts) {
+  int attempts = 0;
+  std::vector<int> kill_attempts;
+  int sleeps = 0;
+  EXPECT_FALSE(ClobberState::UnmountPathWithRetry(
+      base::FilePath("/var"),
+      [&]() {
+        ++attempts;
+        return EBUSY;
+      },
+      [&]() { kill_attempts.push_back(attempts - 1); },
+      [&](base::TimeDelta) { ++sleeps; }));
+  EXPECT_EQ(attempts, 10);
+  EXPECT_EQ(kill_attempts, (std::vector<int>{5}));
+  EXPECT_EQ(sleeps, 9);
+}
+
+TEST(RemoveLogicalVolumeStackWithRetry, SucceedsImmediately) {
+  int attempts = 0;
+  int kills = 0;
+  int sleeps = 0;
+  EXPECT_TRUE(ClobberState::RemoveLogicalVolumeStackWithRetry(
+      [&]() {
+        ++attempts;
+        return true;
+      },
+      [&]() { ++kills; }, [&](base::TimeDelta) { ++sleeps; }));
+  EXPECT_EQ(attempts, 1);
+  EXPECT_EQ(kills, 0);
+  EXPECT_EQ(sleeps, 0);
+}
+
+TEST(RemoveLogicalVolumeStackWithRetry, RetriesWithKillsUntilSuccess) {
+  int attempts = 0;
+  std::vector<int> kill_attempts;
+  std::vector<base::TimeDelta> sleeps;
+  EXPECT_TRUE(ClobberState::RemoveLogicalVolumeStackWithRetry(
+      [&]() {
+        ++attempts;
+        return attempts > 6;
+      },
+      [&]() { kill_attempts.push_back(attempts - 1); },
+      [&](base::TimeDelta delay) { sleeps.push_back(delay); }));
+  EXPECT_EQ(attempts, 7);
+  EXPECT_EQ(kill_attempts, (std::vector<int>{0, 5}));
+  ASSERT_EQ(sleeps.size(), 6);
+  EXPECT_EQ(sleeps[0], base::Milliseconds(200));
+  EXPECT_EQ(sleeps[5], base::Milliseconds(200));
+}
+
+TEST(RemoveLogicalVolumeStackWithRetry, FailsAfterMaxAttempts) {
+  int attempts = 0;
+  std::vector<int> kill_attempts;
+  int sleeps = 0;
+  EXPECT_FALSE(ClobberState::RemoveLogicalVolumeStackWithRetry(
+      [&]() {
+        ++attempts;
+        return false;
+      },
+      [&]() { kill_attempts.push_back(attempts - 1); },
+      [&](base::TimeDelta) { ++sleeps; }));
+  EXPECT_EQ(attempts, 10);
+  EXPECT_EQ(kill_attempts, (std::vector<int>{0, 5}));
+  EXPECT_EQ(sleeps, 9);
 }

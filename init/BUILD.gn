@@ -179,6 +179,7 @@ static_library("libclobber") {
   deps = [
     ":libencrypted-reboot-vault",
     ":libpreservation",
+    ":process_killer_lib",
   ]
 }
 

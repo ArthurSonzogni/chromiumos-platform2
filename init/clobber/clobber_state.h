@@ -114,6 +114,45 @@ class ClobberState {
       const std::function<int()>& run_umount,
       const std::function<void(base::TimeDelta)>& sleep_fn);
 
+  // Parses a /proc/<pid>/mounts-format file at `mounts_path` via getmntent_r()
+  // and returns the last matching mount source for `mount_target`, or an empty
+  // FilePath if not mounted or unreadable.
+  static base::FilePath GetMountSourceFromMounts(
+      const base::FilePath& mounts_path, const base::FilePath& mount_target);
+
+  // Attempts to unmount `target` via `try_umount` (returning 0 on success or a
+  // positive POSIX errno on failure), treating EINVAL as already unmounted,
+  // retrying EBUSY with `kill_holders` and `sleep_fn`, and failing fast on
+  // unexpected errors.
+  static bool UnmountPathWithRetry(
+      const base::FilePath& target,
+      const std::function<int()>& try_umount,
+      const std::function<void()>& kill_holders,
+      const std::function<void(base::TimeDelta)>& sleep_fn);
+
+  // Waits until `device` can be opened exclusively (`try_open_excl` returns 0,
+  // ENOENT, or ENXIO), invoking `kill_holders` on EBUSY retries and sleeping
+  // via `sleep_fn`. Fails fast on unexpected non-EBUSY errors.
+  static bool WaitForExclusiveDeviceRelease(
+      const base::FilePath& device,
+      const std::function<int()>& try_open_excl,
+      const std::function<void()>& kill_holders,
+      const std::function<void(base::TimeDelta)>& sleep_fn);
+
+  // Retries removing/deactivating the LVM stack via `remove_lvm_stack`,
+  // invoking `kill_holders` and sleeping via `sleep_fn` on failure.
+  static bool RemoveLogicalVolumeStackWithRetry(
+      const std::function<bool()>& remove_lvm_stack,
+      const std::function<void()>& kill_holders,
+      const std::function<void(base::TimeDelta)>& sleep_fn);
+
+  // Scans `pstore_dir` for pmsg-ramoops-* files containing a "rollback_data "
+  // line and appends matching lines to `pmsg_path` so rollback data survives a
+  // retry reboot after a fail-closed abort. Returns true if rollback data was
+  // found and appended.
+  static bool PreservePstoreRollbackDataIfPresent(
+      const base::FilePath& pstore_dir, const base::FilePath& pmsg_path);
+
   // ClobberState object relies on sub-objects to run:
   // cros_system : to access/mock crossystem
   // ui : to present data on screen
@@ -170,7 +209,7 @@ class ClobberState {
   void Reboot();
 
   // Helper to wrap calls removing logical volumes and device level wipes.
-  void ResetStatefulPartition();
+  bool ResetStatefulPartition(bool* retry_encrypted_unmount);
 
   // Helper to reset metadata partition.
   void ResetMetadataPartition();
@@ -187,9 +226,6 @@ class ClobberState {
 
   std::unique_ptr<ClobberLvm> clobber_lvm_;
   std::unique_ptr<ClobberWipe> clobber_wipe_;
-
-  // Must be last in member variable list.
-  base::WeakPtrFactory<ClobberState> weak_ptr_factory_;
 };
 
 #endif  // INIT_CLOBBER_CLOBBER_STATE_H_
