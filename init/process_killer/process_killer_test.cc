@@ -247,4 +247,113 @@ TEST(ProcessKiller, MetadataPartitionFileOpenTest) {
   EXPECT_EQ(fake_pm->GetProcessList(true, true).size(), 0);
 }
 
+TEST(ProcessKiller, ShutdownDefaultKeyEncryptedMountTest) {
+  std::unique_ptr<FakeProcessManager> pm =
+      std::make_unique<FakeProcessManager>();
+  FakeProcessManager* fake_pm = pm.get();
+  fake_pm->SetProcessListForTesting(
+      {ActiveProcess(7, false, "usb_bouncer",
+                     {{base::FilePath("/mnt/stateful_partition"),
+                       std::string("/dev/mapper/defaultkey_encrypted")}},
+                     {})});
+
+  std::unique_ptr<ProcessKiller> process_killer =
+      std::make_unique<ProcessKiller>(false /*session*/, true /*shutdown*/,
+                                      "" /*mount_filter*/);
+  process_killer->SetProcessManagerForTesting(std::move(pm));
+  process_killer->KillProcesses(false, true);
+
+  EXPECT_EQ(fake_pm->GetProcessList(true, true).size(), 0);
+}
+
+TEST(ProcessKiller, ShutdownLvmUnencryptedMountTest) {
+  std::unique_ptr<FakeProcessManager> pm =
+      std::make_unique<FakeProcessManager>();
+  FakeProcessManager* fake_pm = pm.get();
+  fake_pm->SetProcessListForTesting(
+      {ActiveProcess(7, false, "usb_bouncer",
+                     {{base::FilePath("/mnt/stateful_partition"),
+                       std::string("/dev/0123456789ABCDEF/unencrypted")}},
+                     {}),
+       ActiveProcess(
+           8, false, "usb_bouncer_mapper",
+           {{base::FilePath("/mnt/stateful_partition"),
+             std::string("/dev/mapper/0123456789GHJKLM-unencrypted")}},
+           {}),
+       ActiveProcess(9, false, "other_daemon",
+                     {{base::FilePath("/mnt/other"),
+                       std::string("/dev/mapper/other-volume")}},
+                     {}),
+       ActiveProcess(10, false, "other_lv",
+                     {{base::FilePath("/mnt/other"),
+                       std::string("/dev/0123456789ABCDEF/other")}},
+                     {})});
+
+  std::unique_ptr<ProcessKiller> process_killer =
+      std::make_unique<ProcessKiller>(false /*session*/, true /*shutdown*/,
+                                      "" /*mount_filter*/);
+  process_killer->SetProcessManagerForTesting(std::move(pm));
+  process_killer->KillProcesses(false, true);
+
+  std::vector<ActiveProcess> remaining = fake_pm->GetProcessList(true, true);
+  ASSERT_EQ(remaining.size(), 2);
+  EXPECT_EQ(remaining[0].GetPid(), 9);
+  EXPECT_EQ(remaining[1].GetPid(), 10);
+}
+
+TEST(ProcessKiller, ShutdownPartitionAnchorTest) {
+  std::unique_ptr<FakeProcessManager> pm =
+      std::make_unique<FakeProcessManager>();
+  FakeProcessManager* fake_pm = pm.get();
+  fake_pm->SetProcessListForTesting(
+      {ActiveProcess(7, false, "p1",
+                     {{base::FilePath("/mnt/stateful_partition"),
+                       std::string("/dev/mmcblk0p1")}},
+                     {}),
+       ActiveProcess(8, false, "p11",
+                     {{base::FilePath("/mnt/chromeos_metadata_partition"),
+                       std::string("/dev/mmcblk0p11")}},
+                     {}),
+       ActiveProcess(9, false, "nvme_p1",
+                     {{base::FilePath("/mnt/stateful_partition"),
+                       std::string("/dev/nvme0n1p1")}},
+                     {}),
+       ActiveProcess(10, false, "nvme_p11",
+                     {{base::FilePath("/mnt/chromeos_metadata_partition"),
+                       std::string("/dev/nvme0n1p11")}},
+                     {}),
+       ActiveProcess(11, false, "sd_p1",
+                     {{base::FilePath("/mnt/stateful_partition"),
+                       std::string("/dev/sda1")}},
+                     {}),
+       ActiveProcess(12, false, "sd_p11",
+                     {{base::FilePath("/mnt/chromeos_metadata_partition"),
+                       std::string("/dev/sda11")}},
+                     {}),
+       ActiveProcess(13, false, "efi_nvme",
+                     {{base::FilePath("/efi"), std::string("/dev/nvme0n1p12")}},
+                     {}),
+       ActiveProcess(14, false, "efi_mmc",
+                     {{base::FilePath("/efi"), std::string("/dev/mmcblk0p12")}},
+                     {}),
+       ActiveProcess(15, false, "efi_sd",
+                     {{base::FilePath("/efi"), std::string("/dev/sda12")}}, {}),
+       ActiveProcess(16, false, "rootfs_mmc",
+                     {{base::FilePath("/"), std::string("/dev/mmcblk0p3")}},
+                     {})});
+
+  std::unique_ptr<ProcessKiller> process_killer =
+      std::make_unique<ProcessKiller>(false /*session*/, true /*shutdown*/,
+                                      "" /*mount_filter*/);
+  process_killer->SetProcessManagerForTesting(std::move(pm));
+  process_killer->KillProcesses(false, true);
+
+  std::vector<ActiveProcess> remaining = fake_pm->GetProcessList(true, true);
+  ASSERT_EQ(remaining.size(), 4);
+  EXPECT_EQ(remaining[0].GetPid(), 13);
+  EXPECT_EQ(remaining[1].GetPid(), 14);
+  EXPECT_EQ(remaining[2].GetPid(), 15);
+  EXPECT_EQ(remaining[3].GetPid(), 16);
+}
+
 }  // namespace init

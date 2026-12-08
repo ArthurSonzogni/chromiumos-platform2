@@ -42,12 +42,16 @@ constexpr char const* kSystemMountRegexes[] = {
 };
 
 constexpr char const* kSessionDeviceRegexes[] = {
-    "/dev/mapper/dmcrypt-",
+    "/dev/mapper/dmcrypt-.*",
 };
 
 constexpr char const* kSystemDeviceRegexes[] = {
     "/dev/mapper/defaultkey_stateful",
+    "/dev/mapper/defaultkey_encrypted",
     "/dev/mapper/encstateful",
+    // Volume group names are 16 uppercase alphanumeric chars (see ClobberLvm,
+    // thinpool_migrator, and lvm-utils.sh).
+    "/dev/(?:mapper/[0-9A-Z]{16}-|[0-9A-Z]{16}/)unencrypted",
     "/dev/sd[a-z]1",
     "/dev/sd[a-z]11",
     "/dev/mmcblk[0-9]p1",
@@ -120,7 +124,7 @@ re2::RE2 ConstructDeviceRegex(bool session, bool shutdown) {
   if (devices.empty()) {
     return kMatchNothingRegex;
   }
-  return re2::RE2("(" + base::JoinString(devices, "|") + ")");
+  return re2::RE2("^(" + base::JoinString(devices, "|") + ")$");
 }
 
 }  // namespace
