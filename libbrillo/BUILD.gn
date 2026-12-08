@@ -583,6 +583,7 @@ if (use.test) {
       sources += [
         "brillo/blkdev_utils/disk_iostat_test.cc",
         "brillo/blkdev_utils/loop_device_test.cc",
+        "brillo/blkdev_utils/storage_device_test.cc",
         "brillo/blkdev_utils/storage_utils_test.cc",
         "brillo/cryptohome_test.cc",
         "brillo/http/http_connection_curl_test.cc",

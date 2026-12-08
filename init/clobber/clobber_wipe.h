@@ -7,6 +7,7 @@
 
 #include <string>
 
+#include <base/files/file.h>
 #include <base/files/file_path.h>
 
 #include "init/clobber/clobber_ui.h"
@@ -64,6 +65,12 @@ class ClobberWipe {
 
   // Wrapper around stat(2).
   virtual int Stat(const base::FilePath& path, struct stat* st);
+
+  // Opens `device_path` exclusively for synchronous writes. On failure, sets
+  // `*err_out` (if non-null) to the POSIX errno value and returns an invalid
+  // base::File.
+  virtual base::File OpenDeviceExclusive(const base::FilePath& device_path,
+                                         int* err_out);
 
  private:
   ClobberUi* ui_;

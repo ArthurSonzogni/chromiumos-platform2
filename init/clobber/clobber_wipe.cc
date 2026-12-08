@@ -4,9 +4,8 @@
 
 #include "init/clobber/clobber_wipe.h"
 
+#include <errno.h>
 #include <fcntl.h>
-#include <linux/fs.h>
-#include <sys/ioctl.h>
 #include <sys/sysmacros.h>
 #include <sys/types.h>
 
@@ -24,9 +23,12 @@
 #include <base/functional/callback_helpers.h>
 #include <base/logging.h>
 #include <base/numerics/safe_conversions.h>
+#include <base/posix/eintr_wrapper.h>
+#include <base/posix/safe_strerror.h>
 #include <base/strings/string_number_conversions.h>
 #include <base/strings/string_split.h>
 #include <base/strings/string_util.h>
+#include <base/strings/stringprintf.h>
 #include <brillo/blkdev_utils/get_backing_block_device.h>
 #include <brillo/blkdev_utils/storage_device.h>
 #include <brillo/blkdev_utils/storage_utils.h>
@@ -121,10 +123,24 @@ bool ClobberWipe::WipeDevice(const base::FilePath& device_path, bool discard) {
             << (fast_wipe_ ? " (fast) " : "");
   LOG(INFO) << "Number of bytes to write: " << to_write;
 
-  base::File device(open(device_path.value().c_str(), O_WRONLY | O_SYNC));
-  if (!device.IsValid()) {
-    PLOG(ERROR) << "Unable to open " << device_path.value();
-    return false;
+  // Probe exclusive access before invoking WipeBlkDev(), then close the probe
+  // handle before calling WipeBlkDev(). Keeping a separate O_EXCL fd open while
+  // StorageDevice::LogicalErasure() issues BLKSECDISCARD/BLKDISCARD/BLKZEROOUT
+  // on a non-O_EXCL fd makes the kernel's truncate_bdev_range() fail
+  // bd_prepare_to_claim() with EBUSY and fall back to
+  // invalidate_inode_pages2_range(), which can self-conflict with EBUSY on
+  // cached/pinned pages and degrade hardware erase to manual zeroing.
+  {
+    int err = 0;
+    base::File probe = OpenDeviceExclusive(device_path, &err);
+    if (!probe.IsValid()) {
+      std::string msg = base::StringPrintf(
+          "Unable to exclusively open %s before wipe: %s (errno=%d)",
+          device_path.value().c_str(), base::safe_strerror(err).c_str(), err);
+      LOG(ERROR) << msg;
+      init::LogToKmsg(msg);
+      return false;
+    }
   }
 
   // Don't display progress in fast mode since it runs so quickly.
@@ -178,25 +194,42 @@ bool ClobberWipe::WipeDevice(const base::FilePath& device_path, bool discard) {
   LOG(INFO) << "Reverting to manual wipe for bytes " << total_written
             << " through " << to_write;
 
+  int err = 0;
+  base::File device = OpenDeviceExclusive(device_path, &err);
+  if (!device.IsValid()) {
+    std::string msg = base::StringPrintf(
+        "Unable to exclusively open %s for manual wipe: %s (errno=%d)",
+        device_path.value().c_str(), base::safe_strerror(err).c_str(), err);
+    LOG(ERROR) << msg;
+    init::LogToKmsg(msg);
+    return false;
+  }
+  if (total_written > 0) {
+    int64_t offset = base::checked_cast<int64_t>(total_written);
+    if (device.Seek(base::File::FROM_BEGIN, offset) != offset) {
+      PLOG(ERROR) << "Failed to seek to offset " << total_written << " on "
+                  << device_path.value();
+      return false;
+    }
+  }
+
   const std::vector<char> buffer(write_block_size, '\0');
   while (total_written < to_write) {
     int write_size = std::min(static_cast<uint64_t>(write_block_size),
                               to_write - total_written);
-    auto bytes_written =
-        device.WriteAtCurrentPos(base::as_byte_span(buffer).first(
-            base::checked_cast<size_t>(write_size)));
-    if (!bytes_written.has_value()) {
+    if (!device.WriteAtCurrentPosAndCheck(base::as_byte_span(buffer).first(
+            base::checked_cast<size_t>(write_size)))) {
       PLOG(ERROR) << "Failed to write to " << device_path.value();
       LOG(ERROR) << "Wrote " << total_written << " bytes before failing";
       return false;
     }
     if (discard && !storage_device->DiscardBlockDevice(
-                       device_path, total_written, write_size)) {
-      PLOG(ERROR) << "Failed to discard blocks of " << device_path.value()
-                  << " at offset=" << total_written << " size=" << write_size;
+                       device.GetPlatformFile(), total_written, write_size)) {
+      LOG(ERROR) << "Failed to discard blocks of " << device_path.value()
+                 << " at offset=" << total_written << " size=" << write_size;
       return false;
     }
-    total_written += *bytes_written;
+    total_written += write_size;
     if (display_progress) {
       ui_->UpdateWipeProgress(total_written);
     }
@@ -221,6 +254,23 @@ bool ClobberWipe::DropCaches() {
 
 int ClobberWipe::Stat(const base::FilePath& path, struct stat* st) {
   return stat(path.value().c_str(), st);
+}
+
+base::File ClobberWipe::OpenDeviceExclusive(const base::FilePath& device_path,
+                                            int* err_out) {
+  int fd = HANDLE_EINTR(open(device_path.value().c_str(),
+                             O_WRONLY | O_SYNC | O_EXCL | O_CLOEXEC));
+  if (fd < 0) {
+    int err = errno;
+    if (err_out) {
+      *err_out = err;
+    }
+    return base::File(base::File::OSErrorToFileError(err));
+  }
+  if (err_out) {
+    *err_out = 0;
+  }
+  return base::File(fd);
 }
 
 bool ClobberWipe::IsRotational(const base::FilePath& device_path) {

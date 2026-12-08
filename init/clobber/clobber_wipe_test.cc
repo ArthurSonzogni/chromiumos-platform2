@@ -4,6 +4,8 @@
 
 #include "init/clobber/clobber_wipe.h"
 
+#include <errno.h>
+#include <fcntl.h>
 #include <limits.h>
 #include <stdlib.h>
 #include <sys/sysmacros.h>
@@ -186,4 +188,91 @@ TEST_F(IsRotationalTest, MultipleDevices) {
 
   EXPECT_FALSE(clobber_wipe_.IsRotational(device_one));
   EXPECT_TRUE(clobber_wipe_.IsRotational(device_two));
+}
+
+class FakeExclusiveClobberWipe : public ClobberWipe {
+ public:
+  explicit FakeExclusiveClobberWipe(ClobberUi* ui, int fail_on_call)
+      : ClobberWipe(ui), fail_on_call_(fail_on_call) {}
+
+  int open_calls() const { return open_calls_; }
+
+ protected:
+  base::File OpenDeviceExclusive(const base::FilePath& device_path,
+                                 int* err_out) override {
+    ++open_calls_;
+    if (open_calls_ == fail_on_call_) {
+      if (err_out) {
+        *err_out = EBUSY;
+      }
+      return base::File(base::File::FILE_ERROR_IN_USE);
+    }
+    if (err_out) {
+      *err_out = 0;
+    }
+    return base::File(
+        open(device_path.value().c_str(), O_WRONLY | O_SYNC | O_CLOEXEC));
+  }
+
+ private:
+  int fail_on_call_;
+  int open_calls_ = 0;
+};
+
+TEST(WipeDeviceExclusiveTest, FailsImmediatelyWhenProbeReturnsBusy) {
+  base::ScopedTempDir temp_dir;
+  ASSERT_TRUE(temp_dir.CreateUniqueTempDir());
+  base::FilePath fake_dev = temp_dir.GetPath().Append("stateful");
+  const std::string original = "original-stateful-superblock";
+  ASSERT_TRUE(base::WriteFile(fake_dev, original));
+
+  ClobberUi ui(DevNull());
+  FakeExclusiveClobberWipe wipe(&ui, /*fail_on_call=*/1);
+  wipe.SetFastWipe(true);
+
+  EXPECT_FALSE(wipe.WipeDevice(fake_dev));
+  EXPECT_EQ(wipe.open_calls(), 1);
+
+  std::string after;
+  ASSERT_TRUE(base::ReadFileToString(fake_dev, &after));
+  EXPECT_EQ(after, original);
+}
+
+TEST(WipeDeviceExclusiveTest, FailsBeforeManualWipeWhenReopenReturnsBusy) {
+  base::ScopedTempDir temp_dir;
+  ASSERT_TRUE(temp_dir.CreateUniqueTempDir());
+  base::FilePath fake_dev = temp_dir.GetPath().Append("stateful");
+  const std::string original = "original-stateful-superblock";
+  ASSERT_TRUE(base::WriteFile(fake_dev, original));
+
+  ClobberUi ui(DevNull());
+  FakeExclusiveClobberWipe wipe(&ui, /*fail_on_call=*/2);
+  wipe.SetFastWipe(true);
+
+  EXPECT_FALSE(wipe.WipeDevice(fake_dev));
+  EXPECT_EQ(wipe.open_calls(), 2);
+
+  std::string after;
+  ASSERT_TRUE(base::ReadFileToString(fake_dev, &after));
+  EXPECT_EQ(after, original);
+}
+
+TEST(WipeDeviceExclusiveTest, ManualWipeSucceedsAfterExclusiveReopen) {
+  base::ScopedTempDir temp_dir;
+  ASSERT_TRUE(temp_dir.CreateUniqueTempDir());
+  base::FilePath fake_dev = temp_dir.GetPath().Append("stateful");
+  const std::string original = "original-stateful-superblock";
+  ASSERT_TRUE(base::WriteFile(fake_dev, original));
+
+  ClobberUi ui(DevNull());
+  FakeExclusiveClobberWipe wipe(&ui, /*fail_on_call=*/0);
+  wipe.SetFastWipe(true);
+
+  EXPECT_TRUE(wipe.WipeDevice(fake_dev));
+  EXPECT_EQ(wipe.open_calls(), 2);
+
+  std::string after;
+  ASSERT_TRUE(base::ReadFileToString(fake_dev, &after));
+  EXPECT_EQ(after.size(), 4u * 1024 * 1024);
+  EXPECT_EQ(after.find_first_not_of('\0'), std::string::npos);
 }

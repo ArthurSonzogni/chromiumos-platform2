@@ -2,19 +2,22 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
+#include "brillo/blkdev_utils/storage_device.h"
+
+#include <fcntl.h>
+#include <linux/fs.h>
+#include <sys/ioctl.h>
+
+#include <string>
+#include <string_view>
 #include <vector>
 
 #include <base/files/file.h>
 #include <base/files/file_path.h>
 #include <base/files/file_util.h>
 #include <base/logging.h>
+#include <base/strings/stringprintf.h>
 #include <brillo/brillo_export.h>
-#include <fcntl.h>
-#include <linux/fs.h>
-#include <string>
-#include <sys/ioctl.h>
-
-#include "brillo/blkdev_utils/storage_device.h"
 
 namespace brillo {
 
@@ -50,11 +53,27 @@ bool StorageDevice::ZeroBlockDevice(const base::FilePath& device_path,
                         LogicalErasureIoctl::blkzeroout);
 }
 
+bool StorageDevice::ZeroBlockDevice(int fd,
+                                    const uint64_t device_offset,
+                                    const uint64_t device_length) const {
+  return LogicalErasure(fd, device_offset, device_length,
+                        LogicalErasureIoctl::blkzeroout,
+                        base::StringPrintf("fd %d", fd));
+}
+
 bool StorageDevice::DiscardBlockDevice(const base::FilePath& device_path,
                                        const uint64_t device_offset,
                                        const uint64_t device_length) const {
   return LogicalErasure(device_path, device_offset, device_length,
                         LogicalErasureIoctl::blkdiscard);
+}
+
+bool StorageDevice::DiscardBlockDevice(int fd,
+                                       const uint64_t device_offset,
+                                       const uint64_t device_length) const {
+  return LogicalErasure(fd, device_offset, device_length,
+                        LogicalErasureIoctl::blkdiscard,
+                        base::StringPrintf("fd %d", fd));
 }
 
 bool StorageDevice::SecureDiscardBlockDevice(
@@ -63,6 +82,13 @@ bool StorageDevice::SecureDiscardBlockDevice(
     const uint64_t device_length) const {
   return LogicalErasure(device_path, device_offset, device_length,
                         LogicalErasureIoctl::blksecdiscard);
+}
+
+bool StorageDevice::SecureDiscardBlockDevice(
+    int fd, const uint64_t device_offset, const uint64_t device_length) const {
+  return LogicalErasure(fd, device_offset, device_length,
+                        LogicalErasureIoctl::blksecdiscard,
+                        base::StringPrintf("fd %d", fd));
 }
 
 LogicalErasureIoctl StorageDevice::GetLogicalErasureIoctlType() const {
@@ -80,29 +106,42 @@ bool StorageDevice::LogicalErasure(const base::FilePath& device_path,
     return false;
   }
 
+  return LogicalErasure(device.GetPlatformFile(), device_offset, device_length,
+                        ioctl_type, device_path.value());
+}
+
+bool StorageDevice::LogicalErasure(int fd,
+                                   const uint64_t device_offset,
+                                   const uint64_t device_length,
+                                   LogicalErasureIoctl ioctl_type,
+                                   std::string_view device_label) const {
+  if (fd < 0) {
+    LOG(ERROR) << "Invalid file descriptor for " << device_label;
+    return false;
+  }
+
   std::string ioctl_str = LogicalErasureIoctlToString(ioctl_type);
-  LOG(INFO) << "Wiping " << device_path.value() << " from " << device_offset
-            << " to " << (device_offset + device_length) << " with ioctl "
-            << ioctl_str;
+  LOG(INFO) << "Wiping " << device_label << " from " << device_offset << " to "
+            << (device_offset + device_length) << " with ioctl " << ioctl_str;
   uint64_t range[2] = {device_offset, device_length};
   int ioctl_ret = -1;
   switch (ioctl_type) {
     case LogicalErasureIoctl::blkdiscard:
-      ioctl_ret = ioctl(device.GetPlatformFile(), BLKDISCARD, &range);
+      ioctl_ret = ioctl(fd, BLKDISCARD, &range);
       break;
     case LogicalErasureIoctl::blkzeroout:
-      ioctl_ret = ioctl(device.GetPlatformFile(), BLKZEROOUT, &range);
+      ioctl_ret = ioctl(fd, BLKZEROOUT, &range);
       break;
     case LogicalErasureIoctl::blksecdiscard:
-      ioctl_ret = ioctl(device.GetPlatformFile(), BLKSECDISCARD, &range);
+      ioctl_ret = ioctl(fd, BLKSECDISCARD, &range);
       break;
   }
   if (ioctl_ret) {
     if (errno == ENOTTY || errno == EOPNOTSUPP || errno == ENOTSUP) {
-      LOG(INFO) << ioctl_str << " is not supported on " << device_path.value();
+      LOG(INFO) << ioctl_str << " is not supported on " << device_label;
     } else {
       PLOG(ERROR) << "Wiping with " << ioctl_str << " failed on "
-                  << device_path.value();
+                  << device_label;
     }
     return false;
   }

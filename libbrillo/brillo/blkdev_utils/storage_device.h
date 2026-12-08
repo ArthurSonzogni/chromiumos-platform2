@@ -9,6 +9,7 @@
 #define LIBBRILLO_BRILLO_BLKDEV_UTILS_STORAGE_DEVICE_H_
 
 #include <string>
+#include <string_view>
 
 #include <base/files/file.h>
 #include <base/files/file_path.h>
@@ -54,14 +55,23 @@ class BRILLO_EXPORT StorageDevice {
   bool ZeroBlockDevice(const base::FilePath& device_path,
                        const uint64_t device_offset,
                        const uint64_t device_length) const;
+  bool ZeroBlockDevice(int fd,
+                       const uint64_t device_offset,
+                       const uint64_t device_length) const;
 
   // Discards a range of bytes on the block device.
   bool DiscardBlockDevice(const base::FilePath& device_path,
                           const uint64_t device_offset,
                           const uint64_t device_length) const;
+  bool DiscardBlockDevice(int fd,
+                          const uint64_t device_offset,
+                          const uint64_t device_length) const;
 
   // Secure discards a range of bytes on the block device.
   bool SecureDiscardBlockDevice(const base::FilePath& device_path,
+                                const uint64_t device_offset,
+                                const uint64_t device_length) const;
+  bool SecureDiscardBlockDevice(int fd,
                                 const uint64_t device_offset,
                                 const uint64_t device_length) const;
 
@@ -80,6 +90,11 @@ class BRILLO_EXPORT StorageDevice {
                       const uint64_t device_offset,
                       const uint64_t device_length,
                       LogicalErasureIoctl ioctl_type) const;
+  bool LogicalErasure(int fd,
+                      const uint64_t device_offset,
+                      const uint64_t device_length,
+                      LogicalErasureIoctl ioctl_type,
+                      std::string_view device_label) const;
 
   // Get the device specific ioctl to logically erase the block device.
   // By default, the operation is `BLKZEROOUT` since it is significantly faster
