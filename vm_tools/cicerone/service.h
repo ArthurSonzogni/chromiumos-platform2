@@ -28,10 +28,12 @@
 #include <dbus/bus.h>
 #include <dbus/exported_object.h>
 #include <dbus/message.h>
+#include <google/protobuf/repeated_field.h>
 #include <grpcpp/grpcpp.h>
 #include <vm_applications/apps.pb.h>
 #include <vm_cicerone/cicerone_service.pb.h>
 #include <vm_concierge/concierge_service.pb.h>
+#include <vm_protos/proto_bindings/container_guest.grpc.pb.h>
 #include <vm_protos/proto_bindings/container_host.pb.h>
 #include <vm_sk_forwarding/sk_forwarding.pb.h>
 
@@ -45,6 +47,13 @@
 #include "vm_tools/cicerone/virtual_machine.h"
 
 namespace vm_tools::cicerone {
+
+// Filters |features| from a launch request before forwarding to the guest
+// container. For Baguette VMs, IME-related features are stripped because
+// Baguette does not ship cros-im.
+std::vector<vm_tools::container::ContainerFeature> FilterContainerFeatures(
+    VirtualMachine::VmType vm_type,
+    const google::protobuf::RepeatedField<int>& features);
 
 // VM Container Service responsible for responding to DBus method calls for
 // interacting with VM containers.

@@ -383,6 +383,27 @@ std::unique_ptr<Service> Service::Create(
   return service;
 }
 
+std::vector<vm_tools::container::ContainerFeature> FilterContainerFeatures(
+    VirtualMachine::VmType vm_type,
+    const google::protobuf::RepeatedField<int>& features) {
+  std::vector<vm_tools::container::ContainerFeature> container_features;
+  for (int feature : features) {
+    auto container_feature =
+        static_cast<vm_tools::container::ContainerFeature>(feature);
+    if (vm_type == VirtualMachine::VmType::BAGUETTE &&
+        (container_feature ==
+             vm_tools::container::ContainerFeature::ENABLE_GTK3_IME_SUPPORT ||
+         container_feature ==
+             vm_tools::container::ContainerFeature::ENABLE_QT_IME_SUPPORT ||
+         container_feature == vm_tools::container::ContainerFeature::
+                                  ENABLE_VIRTUAL_KEYBOARD_SUPPORT)) {
+      continue;
+    }
+    container_features.emplace_back(container_feature);
+  }
+  return container_features;
+}
+
 Service::Service(base::OnceClosure quit_closure, scoped_refptr<dbus::Bus> bus)
     : bus_(std::move(bus)),
       quit_closure_(std::move(quit_closure)),
@@ -1862,11 +1883,8 @@ LaunchContainerApplicationResponse Service::LaunchContainerApplication(
     display_scaling = vm_tools::container::LaunchApplicationRequest::SCALED;
   }
 
-  std::vector<vm_tools::container::ContainerFeature> container_features;
-  for (int feature : request.container_features()) {
-    container_features.emplace_back(
-        static_cast<vm_tools::container::ContainerFeature>(feature));
-  }
+  std::vector<vm_tools::container::ContainerFeature> container_features =
+      FilterContainerFeatures(vm->GetType(), request.container_features());
 
   std::string error_msg;
   response.set_success(container->LaunchContainerApplication(
@@ -1976,11 +1994,8 @@ LaunchVshdResponse Service::LaunchVshd(const LaunchVshdRequest& request) {
     return response;
   }
 
-  std::vector<vm_tools::container::ContainerFeature> container_features;
-  for (int feature : request.container_features()) {
-    container_features.emplace_back(
-        static_cast<vm_tools::container::ContainerFeature>(feature));
-  }
+  std::vector<vm_tools::container::ContainerFeature> container_features =
+      FilterContainerFeatures(vm->GetType(), request.container_features());
 
   std::string error_msg;
   container->LaunchVshd(request.port(), std::move(container_features),

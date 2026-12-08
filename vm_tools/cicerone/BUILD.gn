@@ -102,6 +102,7 @@ if (use.test) {
     sources = [
       "container_listener_impl_test.cc",
       "crash_listener_impl_test.cc",
+      "service_test.cc",
       "tremplin_listener_impl_test.cc",
       "virtual_machine_test.cc",
     ]
