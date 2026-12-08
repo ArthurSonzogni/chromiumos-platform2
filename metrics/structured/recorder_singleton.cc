@@ -7,8 +7,9 @@
 #include <memory>
 #include <utility>
 
-#include <base/time/time.h>
 #include <base/no_destructor.h>
+#include <base/synchronization/lock.h>
+#include <base/time/time.h>
 
 #include "metrics/structured/recorder_impl.h"
 
@@ -22,13 +23,9 @@ constexpr char kKeysPath[] = "/var/lib/metrics/structured/keys";
 // Max bytes size for event proto in-memory before a flush is triggered.
 constexpr int kMaxEventBytesSize = 10000;  // 10KB
 
-// Max time elapsed since last write before a flush of events is triggered. This
-// is currently set to 0 while users of Structured metrics are migrated to
-// explicitly call Flush() at the end of their programs. Otherwise, events
-// in-memory at the end of a process will not be flushed to disk and lost.
-//
-// TODO(b/333781135): Change this to an actual value once all users have been
-// migrated.
+// Max time elapsed since last write before a flush of events is triggered. Set
+// to 0 so events are flushed immediately and are not lost at process exit when
+// callers do not explicitly call Flush().
 constexpr base::TimeDelta kFlushTimeLimitSeconds = base::Seconds(0);
 
 }  // namespace
@@ -39,43 +36,37 @@ RecorderSingleton* RecorderSingleton::GetInstance() {
 }
 
 Recorder* RecorderSingleton::GetRecorder() {
+  base::AutoLock auto_lock(lock_);
   // Create a default recorder if one does not exist.
-  if (!g_recorder_) {
-    owned_recorder_ = std::unique_ptr<RecorderImpl>(
-        new RecorderImpl(kEventsPath, kKeysPath,
-                         Recorder::RecorderParams{
-                             .write_cadence = kFlushTimeLimitSeconds,
-                             .max_in_memory_size_bytes = kMaxEventBytesSize}));
+  if (!owned_recorder_) {
+    if (recorder_factory_for_test_) {
+      owned_recorder_ = recorder_factory_for_test_.Run();
+    } else {
+      owned_recorder_ = std::unique_ptr<RecorderImpl>(new RecorderImpl(
+          kEventsPath, kKeysPath,
+          Recorder::RecorderParams{
+              .write_cadence = kFlushTimeLimitSeconds,
+              .max_in_memory_size_bytes = kMaxEventBytesSize}));
+    }
   }
-  return g_recorder_;
-}
-
-std::unique_ptr<Recorder> RecorderSingleton::CreateRecorder(
-    Recorder::RecorderParams params) {
-  return std::unique_ptr<RecorderImpl>(
-      new RecorderImpl(kEventsPath, kKeysPath, params));
+  return owned_recorder_.get();
 }
 
 void RecorderSingleton::SetRecorderForTest(std::unique_ptr<Recorder> recorder) {
+  base::AutoLock auto_lock(lock_);
   owned_recorder_ = std::move(recorder);
-  g_recorder_ = owned_recorder_.get();
 }
 
 void RecorderSingleton::DestroyRecorderForTest() {
+  base::AutoLock auto_lock(lock_);
   owned_recorder_.reset();
 }
 
 RecorderSingleton::RecorderSingleton() = default;
+
+RecorderSingleton::RecorderSingleton(RecorderFactory recorder_factory_for_test)
+    : recorder_factory_for_test_(std::move(recorder_factory_for_test)) {}
+
 RecorderSingleton::~RecorderSingleton() = default;
-
-void RecorderSingleton::SetGlobalRecorder(Recorder* recorder) {
-  g_recorder_ = recorder;
-}
-
-void RecorderSingleton::UnsetGlobalRecorder(Recorder* recorder) {
-  if (g_recorder_ == recorder) {
-    g_recorder_ = nullptr;
-  }
-}
 
 }  // namespace metrics::structured

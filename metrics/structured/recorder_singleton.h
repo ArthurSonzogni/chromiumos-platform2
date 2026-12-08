@@ -7,7 +7,10 @@
 
 #include <memory>
 
+#include <base/functional/callback.h>
 #include <base/no_destructor.h>
+#include <base/synchronization/lock.h>
+#include <base/thread_annotations.h>
 #include <brillo/brillo_export.h>
 
 #include "metrics/structured/recorder.h"
@@ -31,32 +34,26 @@ class BRILLO_EXPORT RecorderSingleton {
   static RecorderSingleton* GetInstance();
   Recorder* GetRecorder();
 
-  // Creates and returns a handle to the recorder. Note that calling this
-  // function will set the global recorder to the returned instance. Its
-  // destruction will unset the global recorder.
-  //
-  // It is up to the caller to properly manage the lifetime.
-  std::unique_ptr<Recorder> CreateRecorder(Recorder::RecorderParams params);
-
+  // Test helpers. Callers must ensure no concurrent Record()/Flush() calls are
+  // in flight when replacing or destroying the global recorder.
   void SetRecorderForTest(std::unique_ptr<Recorder> recorder);
   void DestroyRecorderForTest();
 
  private:
-  // Implementations.
-  friend class RecorderImpl;
+  friend class RecorderSingletonTest;
 
-  void SetGlobalRecorder(Recorder* recorder);
-  void UnsetGlobalRecorder(Recorder* recorder);
+  using RecorderFactory = base::RepeatingCallback<std::unique_ptr<Recorder>()>;
 
-  Recorder* g_recorder_;
+  explicit RecorderSingleton(RecorderFactory recorder_factory_for_test);
 
-  // TODO(b/333781135): Remove this once all users of SM have begun to use
-  // CreateRecorder() and manage their own recorder lifetime.
-  //
+  const RecorderFactory recorder_factory_for_test_;
+
+  base::Lock lock_;
+
   // Note that this instance is never destroyed, because GetInstance() creates a
   // base::NoDestructor instance of |this|. The unique_ptr is used to document
   // ownership.
-  std::unique_ptr<Recorder> owned_recorder_;
+  std::unique_ptr<Recorder> owned_recorder_ GUARDED_BY(lock_);
 };
 
 }  // namespace metrics::structured

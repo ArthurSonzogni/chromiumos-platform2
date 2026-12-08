@@ -26,7 +26,6 @@
 #include "metrics/structured/event_base.h"
 #include "metrics/structured/proto/storage.pb.h"
 #include "metrics/structured/recorder.h"
-#include "metrics/structured/recorder_singleton.h"
 #include "metrics/structured/structured_events.h"
 
 namespace metrics::structured {
@@ -61,15 +60,13 @@ RecorderImpl::RecorderImpl(
           base::FilePath(events_directory_),
           BatchEventStorage::StorageParams{
               .flush_time_limit = params.write_cadence,
-              .max_event_bytes_size = params.max_in_memory_size_bytes}) {
-  RecorderSingleton::GetInstance()->SetGlobalRecorder(this);
-}
+              .max_event_bytes_size = params.max_in_memory_size_bytes}) {}
 
-RecorderImpl::~RecorderImpl() {
-  RecorderSingleton::GetInstance()->UnsetGlobalRecorder(this);
-}
+RecorderImpl::~RecorderImpl() = default;
 
 bool RecorderImpl::Record(const EventBase& event) {
+  base::AutoLock auto_lock(lock_);
+
   // Do not record if the UMA consent is opted out, except for metrics for the
   // rmad project, usb projects, and rollback project.
   //
@@ -190,10 +187,12 @@ bool RecorderImpl::Record(const EventBase& event) {
 }
 
 void RecorderImpl::Flush() {
+  base::AutoLock auto_lock(lock_);
   event_storage_.Flush();
 }
 
 int RecorderImpl::GetResetCounter() {
+  lock_.AssertAcquired();
   if (reset_counter_ == kCounterFileUnread) {
     std::string content;
     if (base::ReadFileToString(reset_counter_file_, &content)) {

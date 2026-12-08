@@ -12,13 +12,14 @@
 #include <string>
 
 #include <base/files/file_path.h>
+#include <base/synchronization/lock.h>
+#include <base/thread_annotations.h>
 #include <base/time/time.h>
 
 #include "metrics/metrics_library.h"
 #include "metrics/structured/batch_event_storage.h"
 #include "metrics/structured/key_data.h"
 #include "metrics/structured/recorder.h"
-#include "metrics/structured/recorder_singleton.h"
 
 namespace metrics::structured {
 
@@ -51,13 +52,8 @@ class RecorderImpl : public Recorder {
 
  private:
   friend class FakeRecorder;
-  // TODO(b/333781135): Remove RecorderSingleton friend once all users of SM
-  // have begun to use CreateRecorder() and manage their own recorder lifetime.
   friend class RecorderSingleton;
   friend class RecorderTest;
-
-  friend std::unique_ptr<Recorder> RecorderSingleton::CreateRecorder(
-      Recorder::RecorderParams params);
 
   RecorderImpl(const std::string& events_directory,
                const std::string& keys_path,
@@ -73,7 +69,7 @@ class RecorderImpl : public Recorder {
   RecorderImpl& operator=(const RecorderImpl&) = delete;
 
   // Loads the reset counter if it hasn't been read yet.
-  int GetResetCounter();
+  int GetResetCounter() EXCLUSIVE_LOCKS_REQUIRED(lock_);
 
   // Get system uptime.
   std::optional<base::TimeDelta> GetUptime();
@@ -81,18 +77,21 @@ class RecorderImpl : public Recorder {
   // Where to save event protos.
   const std::string events_directory_;
 
-  platform::KeyData key_data_;
+  // Serializes Record() and Flush() across threads.
+  base::Lock lock_;
+
+  platform::KeyData key_data_ GUARDED_BY(lock_);
 
   const base::FilePath reset_counter_file_;
 
   // -1 represents an uninitialized state.
-  int reset_counter_ = kCounterFileUnread;
+  int reset_counter_ GUARDED_BY(lock_) = kCounterFileUnread;
 
   // Used for checking the UMA consent.
-  std::unique_ptr<MetricsLibraryInterface> metrics_library_;
+  std::unique_ptr<MetricsLibraryInterface> metrics_library_ GUARDED_BY(lock_);
 
   // Used to batch write events to disk.
-  BatchEventStorage event_storage_;
+  BatchEventStorage event_storage_ GUARDED_BY(lock_);
 };
 
 }  // namespace metrics::structured
