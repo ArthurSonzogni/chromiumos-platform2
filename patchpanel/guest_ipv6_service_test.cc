@@ -635,5 +635,13 @@ TEST_F(GuestIPv6ServiceTest, CreateConfigFile) {
       /*hop_limit*/ 64);
 }
 
+TEST_F(GuestIPv6ServiceTest, IgnoreUnknownInterfaceOnNeighborDetected) {
+  ON_CALL(system_, IfIndextoname(999)).WillByDefault(Return(""));
+
+  EXPECT_CALL(datapath_, AddIPv6HostRoute(_, _, _)).Times(0);
+  target_.FakeNDProxyNeighborDetectionSignal(
+      999, *net_base::IPv6Address::CreateFromString("2001:db8:0:100::abcd"));
+}
+
 }  // namespace
 }  // namespace patchpanel

@@ -668,6 +668,11 @@ void GuestIPv6Service::OnNDProxyMessage(const FeedbackMessage& fm) {
       return;
     }
     std::string ifname = system_->IfIndextoname(inner_msg.if_id());
+    if (ifname.empty()) {
+      PLOG(ERROR) << __func__ << ": Failed to get interface name for if_id "
+                  << inner_msg.if_id();
+      return;
+    }
     RegisterDownstreamNeighborIP(ifname, *ip);
     return;
   }
