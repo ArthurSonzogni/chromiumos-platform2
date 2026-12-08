@@ -44,7 +44,10 @@ class GuestIPv6Service {
   // the downstream interface |ifname_downlink|. |mtu| is the MTU of the
   // upstream. |hop_limit| is the CurHopLimit for the downstream. If |mtu| and
   // |hop_limit| have values, then store them into |forward_record_|. Otherwise,
-  // use the value which is previously stored at |forward_record_|.
+  // use the value which is previously stored at |forward_record_|. When
+  // |downlink_is_tethering| is true, |ifname_downlink| is isolated from
+  // downlink-to-downlink NS/NA proxying with other downlinks sharing the same
+  // uplink.
   //
   // Note: the MTU and CurHopLimit values are only used when the forwarding
   // method is RA server. If there is no stored value, RA server does not
@@ -127,6 +130,7 @@ class GuestIPv6Service {
   struct ForwardEntry {
     ForwardMethod method;
     std::set<std::string> downstream_ifnames;
+    std::set<std::string> tethering_downlinks;
     std::optional<int> mtu;
     std::optional<int> hop_limit;
   };

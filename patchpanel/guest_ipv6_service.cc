@@ -129,7 +129,12 @@ void GuestIPv6Service::StartForwarding(
       return;
     }
     forward_record_[ifname_uplink] = {
-        forward_method, {ifname_downlink}, std::nullopt, std::nullopt};
+        forward_method, {ifname_downlink}, {}, std::nullopt, std::nullopt};
+  }
+  if (downlink_is_tethering) {
+    forward_record_[ifname_uplink].tethering_downlinks.insert(ifname_downlink);
+  } else {
+    forward_record_[ifname_uplink].tethering_downlinks.erase(ifname_downlink);
   }
 
   // Set the MTU and CurHopLimit value to |forward_record_|.
@@ -170,11 +175,15 @@ void GuestIPv6Service::StartForwarding(
       NOTREACHED();
   }
 
-  // Start NA proxying between the new downlink and existing downlinks, if any.
+  // Start NA proxying between any new pair of non-tethering downlinks.
   CHECK(forward_record_.find(ifname_uplink) != forward_record_.end());
-  for (const auto& another_downlink :
-       forward_record_[ifname_uplink].downstream_ifnames) {
-    if (another_downlink != ifname_downlink) {
+  if (!downlink_is_tethering) {
+    const auto& entry = forward_record_[ifname_uplink];
+    for (const auto& another_downlink : entry.downstream_ifnames) {
+      if (another_downlink == ifname_downlink ||
+          entry.tethering_downlinks.contains(another_downlink)) {
+        continue;
+      }
       int32_t if_id_downlink2 = if_cache_[another_downlink];
       SendNDProxyControl(NDProxyControlMessage::START_NS_NA, if_id_downlink,
                          if_id_downlink2);
@@ -234,10 +243,16 @@ void GuestIPv6Service::StopForwarding(
                        if_cache_[ifname_uplink], if_cache_[ifname_downlink]);
   }
 
-  // Remove proxying between specified downlink and all other downlinks in the
-  // same group.
-  for (const auto& another_downlink : forward_record.downstream_ifnames) {
-    if (another_downlink != ifname_downlink) {
+  // Remove proxying between specified downlink and all other non-tethering
+  // downlinks in the same group, unless this downlink is tethering.
+  const bool is_tethering =
+      forward_record.tethering_downlinks.erase(ifname_downlink) > 0;
+  if (!is_tethering) {
+    for (const auto& another_downlink : forward_record.downstream_ifnames) {
+      if (another_downlink == ifname_downlink ||
+          forward_record.tethering_downlinks.contains(another_downlink)) {
+        continue;
+      }
       SendNDProxyControl(NDProxyControlMessage::STOP_PROXY,
                          if_cache_[ifname_downlink],
                          if_cache_[another_downlink]);
@@ -292,10 +307,19 @@ void GuestIPv6Service::StopUplink(
     }
   }
 
-  // Remove proxying between all downlink pairs in the forward group.
+  // Remove proxying between all non-tethering downlink pairs in the forward
+  // group.
   const auto& downlinks = forward_record_[ifname_uplink].downstream_ifnames;
+  const auto& tethering_downlinks =
+      forward_record_[ifname_uplink].tethering_downlinks;
   for (auto it1 = downlinks.begin(); it1 != downlinks.end(); it1++) {
+    if (tethering_downlinks.contains(*it1)) {
+      continue;
+    }
     for (auto it2 = std::next(it1); it2 != downlinks.end(); it2++) {
+      if (tethering_downlinks.contains(*it2)) {
+        continue;
+      }
       SendNDProxyControl(NDProxyControlMessage::STOP_PROXY,
                          if_cache_[it1->c_str()], if_cache_[it2->c_str()]);
     }
@@ -388,6 +412,7 @@ void GuestIPv6Service::OnUplinkIPv6Changed(
   if (current_record->second.method != new_method) {
     // Need a copy here since StopUplink() will modify the record.
     auto downlinks = current_record->second.downstream_ifnames;
+    auto tethering_downlinks = current_record->second.tethering_downlinks;
     auto mtu = current_record->second.mtu;
     auto hop_limit = current_record->second.hop_limit;
 
@@ -395,7 +420,8 @@ void GuestIPv6Service::OnUplinkIPv6Changed(
     // it explicitly.
     StopUplink(upstream_shill_device);
     for (const auto& downlink : downlinks) {
-      StartForwarding(upstream_shill_device, downlink, mtu, hop_limit);
+      StartForwarding(upstream_shill_device, downlink, mtu, hop_limit,
+                      tethering_downlinks.contains(downlink));
     }
     return;
   }
@@ -596,12 +622,14 @@ void GuestIPv6Service::SetForwardMethod(
   if (it != forward_record_.end()) {
     // Need a copy here since StopUplink() will modify the record
     auto downlinks = it->second.downstream_ifnames;
+    auto tethering_downlinks = it->second.tethering_downlinks;
     auto mtu = it->second.mtu;
     auto hop_limit = it->second.hop_limit;
 
     StopUplink(upstream_shill_device);
     for (const auto& downlink : downlinks) {
-      StartForwarding(upstream_shill_device, downlink, mtu, hop_limit);
+      StartForwarding(upstream_shill_device, downlink, mtu, hop_limit,
+                      tethering_downlinks.contains(downlink));
     }
   }
 }

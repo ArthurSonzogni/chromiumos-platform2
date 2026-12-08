@@ -643,5 +643,195 @@ TEST_F(GuestIPv6ServiceTest, IgnoreUnknownInterfaceOnNeighborDetected) {
       999, *net_base::IPv6Address::CreateFromString("2001:db8:0:100::abcd"));
 }
 
+TEST_F(GuestIPv6ServiceTest, TetheringDownlinkIsolatedFromGuests) {
+  auto up1_dev = MakeFakeShillDevice("up1", 1);
+  ON_CALL(system_, IfNametoindex("up1")).WillByDefault(Return(1));
+  ON_CALL(system_, IfNametoindex("down1")).WillByDefault(Return(101));
+  ON_CALL(system_, IfNametoindex("ap0")).WillByDefault(Return(102));
+  ON_CALL(system_, IfNametoindex("down2")).WillByDefault(Return(103));
+
+  EXPECT_CALL(target_, SendNDProxyControl(
+                           NDProxyControlMessage::START_NS_NA_RS_RA, 1, 101));
+  target_.StartForwarding(up1_dev, "down1");
+  testing::Mock::VerifyAndClearExpectations(&target_);
+
+  // Tethering downlink proxies with uplink, but does NOT mesh with down1.
+  EXPECT_CALL(target_, SendNDProxyControl(
+                           NDProxyControlMessage::START_NS_NA_RS_RA, 1, 102));
+  EXPECT_CALL(target_,
+              SendNDProxyControl(NDProxyControlMessage::START_NS_NA, _, _))
+      .Times(0);
+  target_.StartForwarding(up1_dev, "ap0", std::nullopt, std::nullopt,
+                          /*downlink_is_tethering=*/true);
+  testing::Mock::VerifyAndClearExpectations(&target_);
+
+  // New guest downlink meshes with down1, but NOT with ap0.
+  EXPECT_CALL(target_, SendNDProxyControl(
+                           NDProxyControlMessage::START_NS_NA_RS_RA, 1, 103));
+  EXPECT_CALL(target_,
+              SendNDProxyControl(NDProxyControlMessage::START_NS_NA, _, _))
+      .With(Args<1, 2>(AreTheseTwo(101, 103)));
+  EXPECT_CALL(target_,
+              SendNDProxyControl(NDProxyControlMessage::START_NS_NA, _, _))
+      .With(Args<1, 2>(AreTheseTwo(102, 103)))
+      .Times(0);
+  target_.StartForwarding(up1_dev, "down2");
+  testing::Mock::VerifyAndClearExpectations(&target_);
+
+  // Switching forward method via OnUplinkIPv6Changed() (delegated prefix ->
+  // RA server) preserves ap0's isolation across StopUplink + StartForwarding.
+  EXPECT_CALL(target_,
+              SendNDProxyControl(NDProxyControlMessage::STOP_PROXY, 1, 101));
+  EXPECT_CALL(target_,
+              SendNDProxyControl(NDProxyControlMessage::STOP_PROXY, 1, 102));
+  EXPECT_CALL(target_,
+              SendNDProxyControl(NDProxyControlMessage::STOP_PROXY, 1, 103));
+  EXPECT_CALL(target_,
+              SendNDProxyControl(NDProxyControlMessage::STOP_PROXY, _, _))
+      .With(Args<1, 2>(AreTheseTwo(101, 103)));
+  EXPECT_CALL(target_,
+              SendNDProxyControl(NDProxyControlMessage::STOP_PROXY, _, _))
+      .With(Args<1, 2>(AreTheseTwo(102, 101)))
+      .Times(0);
+  EXPECT_CALL(target_,
+              SendNDProxyControl(NDProxyControlMessage::STOP_PROXY, _, _))
+      .With(Args<1, 2>(AreTheseTwo(102, 103)))
+      .Times(0);
+  EXPECT_CALL(target_,
+              SendNDProxyControl(NDProxyControlMessage::START_NEIGHBOR_MONITOR,
+                                 101, _));
+  EXPECT_CALL(target_,
+              SendNDProxyControl(NDProxyControlMessage::START_NEIGHBOR_MONITOR,
+                                 102, _));
+  EXPECT_CALL(target_,
+              SendNDProxyControl(NDProxyControlMessage::START_NEIGHBOR_MONITOR,
+                                 103, _));
+  EXPECT_CALL(target_, StartRAServer("down1", _, _, _, _))
+      .WillOnce(Return(true));
+  EXPECT_CALL(target_, StartRAServer("ap0", _, _, _, _)).WillOnce(Return(true));
+  EXPECT_CALL(target_, StartRAServer("down2", _, _, _, _))
+      .WillOnce(Return(true));
+  EXPECT_CALL(target_,
+              SendNDProxyControl(NDProxyControlMessage::START_NS_NA, _, _))
+      .With(Args<1, 2>(AreTheseTwo(101, 103)));
+  EXPECT_CALL(target_,
+              SendNDProxyControl(NDProxyControlMessage::START_NS_NA, _, _))
+      .With(Args<1, 2>(AreTheseTwo(102, 101)))
+      .Times(0);
+  EXPECT_CALL(target_,
+              SendNDProxyControl(NDProxyControlMessage::START_NS_NA, _, _))
+      .With(Args<1, 2>(AreTheseTwo(102, 103)))
+      .Times(0);
+  up1_dev.network_config.ipv6_addresses = {
+      *net_base::IPv6CIDR::CreateFromCIDRString("2001:db8:0:300::2/128")};
+  up1_dev.network_config.ipv6_delegated_prefixes = {
+      *net_base::IPv6CIDR::CreateFromCIDRString("2001:db8:0:300::/64")};
+  target_.OnUplinkIPv6Changed(up1_dev);
+  testing::Mock::VerifyAndClearExpectations(&target_);
+
+  // Changing forward method via SetForwardMethod() preserves ap0's isolation
+  // across StopUplink + StartForwarding.
+  EXPECT_CALL(
+      target_,
+      SendNDProxyControl(NDProxyControlMessage::STOP_NEIGHBOR_MONITOR, 101, _));
+  EXPECT_CALL(
+      target_,
+      SendNDProxyControl(NDProxyControlMessage::STOP_NEIGHBOR_MONITOR, 102, _));
+  EXPECT_CALL(
+      target_,
+      SendNDProxyControl(NDProxyControlMessage::STOP_NEIGHBOR_MONITOR, 103, _));
+  EXPECT_CALL(target_, StopRAServer("down1")).WillOnce(Return(true));
+  EXPECT_CALL(target_, StopRAServer("ap0")).WillOnce(Return(true));
+  EXPECT_CALL(target_, StopRAServer("down2")).WillOnce(Return(true));
+  EXPECT_CALL(target_,
+              SendNDProxyControl(NDProxyControlMessage::STOP_PROXY, _, _))
+      .With(Args<1, 2>(AreTheseTwo(101, 103)));
+  EXPECT_CALL(target_,
+              SendNDProxyControl(NDProxyControlMessage::STOP_PROXY, _, _))
+      .With(Args<1, 2>(AreTheseTwo(102, 101)))
+      .Times(0);
+  EXPECT_CALL(target_,
+              SendNDProxyControl(NDProxyControlMessage::STOP_PROXY, _, _))
+      .With(Args<1, 2>(AreTheseTwo(102, 103)))
+      .Times(0);
+  EXPECT_CALL(
+      target_,
+      SendNDProxyControl(
+          NDProxyControlMessage::START_NS_NA_RS_RA_MODIFYING_ROUTER_ADDRESS, 1,
+          101));
+  EXPECT_CALL(
+      target_,
+      SendNDProxyControl(
+          NDProxyControlMessage::START_NS_NA_RS_RA_MODIFYING_ROUTER_ADDRESS, 1,
+          102));
+  EXPECT_CALL(
+      target_,
+      SendNDProxyControl(
+          NDProxyControlMessage::START_NS_NA_RS_RA_MODIFYING_ROUTER_ADDRESS, 1,
+          103));
+  EXPECT_CALL(target_,
+              SendNDProxyControl(NDProxyControlMessage::START_NS_NA, _, _))
+      .With(Args<1, 2>(AreTheseTwo(101, 103)));
+  EXPECT_CALL(target_,
+              SendNDProxyControl(NDProxyControlMessage::START_NS_NA, _, _))
+      .With(Args<1, 2>(AreTheseTwo(102, 101)))
+      .Times(0);
+  EXPECT_CALL(target_,
+              SendNDProxyControl(NDProxyControlMessage::START_NS_NA, _, _))
+      .With(Args<1, 2>(AreTheseTwo(102, 103)))
+      .Times(0);
+  target_.SetForwardMethod(
+      up1_dev, GuestIPv6Service::ForwardMethod::kMethodNDProxyInjectingRA);
+  testing::Mock::VerifyAndClearExpectations(&target_);
+
+  // Stopping the tethering downlink itself while guest downlinks are active
+  // skips all downlink-to-downlink STOP_PROXY messages.
+  EXPECT_CALL(target_,
+              SendNDProxyControl(NDProxyControlMessage::STOP_PROXY, 1, 102));
+  EXPECT_CALL(target_,
+              SendNDProxyControl(NDProxyControlMessage::STOP_PROXY, 102, 101))
+      .Times(0);
+  EXPECT_CALL(target_,
+              SendNDProxyControl(NDProxyControlMessage::STOP_PROXY, 102, 103))
+      .Times(0);
+  target_.StopForwarding(up1_dev, "ap0");
+  testing::Mock::VerifyAndClearExpectations(&target_);
+
+  // Re-adding ap0 as a tethering downlink stays isolated.
+  EXPECT_CALL(
+      target_,
+      SendNDProxyControl(
+          NDProxyControlMessage::START_NS_NA_RS_RA_MODIFYING_ROUTER_ADDRESS, 1,
+          102));
+  EXPECT_CALL(target_,
+              SendNDProxyControl(NDProxyControlMessage::START_NS_NA, _, _))
+      .Times(0);
+  target_.StartForwarding(up1_dev, "ap0", std::nullopt, std::nullopt,
+                          /*downlink_is_tethering=*/true);
+  testing::Mock::VerifyAndClearExpectations(&target_);
+
+  // Stopping a guest downlink while ap0 is active skips STOP_PROXY with ap0.
+  EXPECT_CALL(target_,
+              SendNDProxyControl(NDProxyControlMessage::STOP_PROXY, 1, 103));
+  EXPECT_CALL(target_,
+              SendNDProxyControl(NDProxyControlMessage::STOP_PROXY, 103, 101));
+  EXPECT_CALL(target_,
+              SendNDProxyControl(NDProxyControlMessage::STOP_PROXY, 103, 102))
+      .Times(0);
+  target_.StopForwarding(up1_dev, "down2");
+  testing::Mock::VerifyAndClearExpectations(&target_);
+
+  // Stopping uplink while down1 and ap0 are active skips downlink STOP_PROXY.
+  EXPECT_CALL(target_,
+              SendNDProxyControl(NDProxyControlMessage::STOP_PROXY, 1, 101));
+  EXPECT_CALL(target_,
+              SendNDProxyControl(NDProxyControlMessage::STOP_PROXY, 1, 102));
+  EXPECT_CALL(target_,
+              SendNDProxyControl(NDProxyControlMessage::STOP_PROXY, _, _))
+      .With(Args<1, 2>(AreTheseTwo(101, 102)))
+      .Times(0);
+  target_.StopUplink(up1_dev);
+}
+
 }  // namespace
 }  // namespace patchpanel
