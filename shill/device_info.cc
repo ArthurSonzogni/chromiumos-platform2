@@ -81,14 +81,6 @@ constexpr char kEthernetPseudoDeviceNamePrefix[] = "pseudoethernet";
 // Root of the kernel sysfs directory holding network device info.
 constexpr char kDeviceInfoRoot[] = "/sys/class/net";
 
-// Name of the "cdc_ether" driver.  This driver is not included in the
-// kModemDrivers list because we need to do additional checking.
-constexpr char kDriverCdcEther[] = "cdc_ether";
-
-// Name of the "cdc_ncm" driver.  This driver is not included in the
-// kModemDrivers list because we need to do additional checking.
-constexpr char kDriverCdcNcm[] = "cdc_ncm";
-
 // Name of the virtio network driver.
 constexpr char kDriverVirtioNet[] = "virtio_net";
 
@@ -103,9 +95,6 @@ constexpr char kInterfaceUeventWifiSignature[] = "DEVTYPE=wlan\n";
 
 // Content of a device uevent file that indicates it is a VLAN device.
 constexpr char kInterfaceUeventVlanSignature[] = "DEVTYPE=vlan\n";
-
-// Sysfs path to a device via its interface name.
-constexpr char kInterfaceDevice[] = "device";
 
 // Sysfs path to the driver of a device via its interface name.
 constexpr char kInterfaceDriver[] = "device/driver";
@@ -538,19 +527,6 @@ Technology DeviceInfo::GetDeviceTechnology(
     }
   }
 
-  // For cdc_ether / cdc_ncm devices, make sure it's a modem because this driver
-  // can be used for other ethernet devices.
-  if (driver_name == kDriverCdcEther || driver_name == kDriverCdcNcm) {
-    if (IsCdcEthernetModemDevice(iface_name)) {
-      LOG(INFO) << __func__ << ": device " << iface_name << " is a "
-                << driver_name << " modem device";
-      return Technology::kCellular;
-    }
-    SLOG(2) << __func__ << ": device " << iface_name << " is a " << driver_name
-            << " device";
-    return Technology::kCDCEthernet;
-  }
-
   // Special case for the virtio driver, used when run under KVM. See also
   // the comment in VirtioEthernet::Start.
   if (driver_name == kDriverVirtioNet) {
@@ -561,68 +537,6 @@ Technology DeviceInfo::GetDeviceTechnology(
   SLOG(2) << __func__ << ": device " << iface_name << ", with driver "
           << driver_name << ", is defaulted to type ethernet";
   return Technology::kEthernet;
-}
-
-bool DeviceInfo::IsCdcEthernetModemDevice(const std::string& iface_name) const {
-  // A cdc_ether / cdc_ncm device is a modem device if it also exposes tty
-  // interfaces. To determine this, we look for the existence of the tty
-  // interface in the USB device sysfs tree.
-  //
-  // A typical sysfs dir hierarchy for a cdc_ether / cdc_ncm modem USB device is
-  // as follows:
-  //
-  //   /sys/devices/pci0000:00/0000:00:1d.7/usb1/1-2
-  //     1-2:1.0
-  //       tty
-  //         ttyACM0
-  //     1-2:1.1
-  //       net
-  //         usb0
-  //     1-2:1.2
-  //       tty
-  //         ttyACM1
-  //       ...
-  //
-  // /sys/class/net/usb0/device symlinks to
-  // /sys/devices/pci0000:00/0000:00:1d.7/usb1/1-2/1-2:1.1
-  //
-  // Note that some modem devices have the tty directory one level deeper
-  // (eg. E362), so the device tree for the tty interface is:
-  // /sys/devices/pci0000:00/0000:00:1d.7/usb/1-2/1-2:1.0/ttyUSB0/tty/ttyUSB0
-
-  base::FilePath device_file = GetDeviceInfoPath(iface_name, kInterfaceDevice);
-  base::FilePath device_path;
-  if (!base::ReadSymbolicLink(device_file, &device_path)) {
-    SLOG(2) << __func__ << ": device " << iface_name
-            << " has no device symlink";
-    return false;
-  }
-  if (!device_path.IsAbsolute()) {
-    device_path =
-        base::MakeAbsoluteFilePath(device_file.DirName().Append(device_path));
-  }
-
-  // Look for tty interface by enumerating all directories under the parent
-  // USB device and see if there's a subdirectory "tty" inside.  In other
-  // words, using the example dir hierarchy above, find
-  // /sys/devices/pci0000:00/0000:00:1d.7/usb1/1-2/.../tty.
-  // If this exists, then this is a modem device.
-  return HasSubdir(device_path.DirName(), base::FilePath("tty"));
-}
-
-// static
-bool DeviceInfo::HasSubdir(const base::FilePath& base_dir,
-                           const base::FilePath& subdir) {
-  const auto type = static_cast<base::FileEnumerator::FileType>(
-      base::FileEnumerator::DIRECTORIES | base::FileEnumerator::SHOW_SYM_LINKS);
-  base::FileEnumerator dir_enum(base_dir, true, type);
-  for (auto curr_dir = dir_enum.Next(); !curr_dir.empty();
-       curr_dir = dir_enum.Next()) {
-    if (curr_dir.BaseName() == subdir) {
-      return true;
-    }
-  }
-  return false;
 }
 
 DeviceRefPtr DeviceInfo::CreateDevice(
@@ -687,19 +601,12 @@ DeviceRefPtr DeviceInfo::CreateDevice(
               << interface_index;
       rtnl_handler_->SetInterfaceFlags(interface_index, IFF_UP, IFF_UP);
       return nullptr;
-    case Technology::kCDCEthernet:
-      // CDCEthernet devices are of indeterminate type when they are
-      // initially created.  Some time later, tty devices may or may
-      // not appear under the same USB device root, which will identify
-      // it as a modem.  Alternatively, ModemManager may discover the
-      // device and create and register a Cellular device.  In either
-      // case, we should delay creating a Device until we can make a
+    case Technology::kNoDeviceSymlink:
+      // Devices that do not report a device symlink are of indeterminate type
+      // when they are initially created.  It has been observed that tunnel
+      // devices may not immediately contain a tun_flags component in their
+      // /sys/class/net entry.  Delay creating a Device until we can make a
       // better determination of what type this Device should be.
-    case Technology::kNoDeviceSymlink:  // FALLTHROUGH
-      // The same is true for devices that do not report a device
-      // symlink.  It has been observed that tunnel devices may not
-      // immediately contain a tun_flags component in their
-      // /sys/class/net entry.
       LOG(INFO) << "Delaying creation of device for " << link_name
                 << " at index " << interface_index;
       DelayDeviceCreation(interface_index);
@@ -1254,11 +1161,7 @@ void DeviceInfo::DelayedDeviceCreationTask() {
     const std::string& link_name = infos_[dev_index].name;
     Technology technology = GetDeviceTechnology(link_name, std::nullopt);
 
-    if (technology == Technology::kCDCEthernet) {
-      LOG(INFO) << "In " << __func__ << ": device " << link_name
-                << " is now assumed to be regular Ethernet.";
-      technology = Technology::kEthernet;
-    } else if (technology == Technology::kNoDeviceSymlink) {
+    if (technology == Technology::kNoDeviceSymlink) {
       // Act the same as if there was a driver symlink, but we did not
       // recognize the driver name.
       SLOG(2) << __func__ << ": device " << link_name

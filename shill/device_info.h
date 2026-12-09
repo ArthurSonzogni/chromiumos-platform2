@@ -157,7 +157,6 @@ class DeviceInfo {
   friend class DeviceInfoTest;
   FRIEND_TEST(DeviceInfoTest, DeviceRemovedEvent);
   FRIEND_TEST(DeviceInfoTest, GetUninitializedTechnologies);
-  FRIEND_TEST(DeviceInfoTest, HasSubdir);  // For HasSubdir.
   FRIEND_TEST(DeviceInfoTest, StartStop);
   FRIEND_TEST(DeviceInfoMockedGetUserId,
               AddRemoveAllowedInterface);  // For rtnl_handler_, routing_table_.
@@ -226,10 +225,6 @@ class DeviceInfo {
   virtual Technology GetDeviceTechnology(
       const std::string& iface_name,
       const std::optional<std::string>& kind) const;
-  // Checks the device specified by |iface_name| to see if it's a modem device.
-  // This method assumes that |iface_name| has already been determined to be
-  // using the cdc_ether / cdc_ncm driver.
-  bool IsCdcEthernetModemDevice(const std::string& iface_name) const;
   // Query the IDs that identify the WiFi adapter of integrated chipsets like
   // the ones included in some Qualcomm SoCs.
   // To be compatible with the IDs of PCIe adapters, we set the vendor ID to the
@@ -241,11 +236,6 @@ class DeviceInfo {
                                     int* vendor_id,
                                     int* product_id,
                                     int* subsystem_id) const;
-  // Returns true if |base_dir| has a subdirectory named |subdir|.
-  // |subdir| can be an immediate subdirectory of |base_dir| or can be
-  // several levels deep.
-  static bool HasSubdir(const base::FilePath& base_dir,
-                        const base::FilePath& subdir);
 
   // Returns true and sets |link_name| to the interface name contained
   // in |msg| if one is provided.  Returns false otherwise.

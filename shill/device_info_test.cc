@@ -516,13 +516,13 @@ TEST_F(DeviceInfoTest, CreateDeviceLoopback) {
                             Technology::kLoopback));
 }
 
-TEST_F(DeviceInfoTest, CreateDeviceCDCEthernet) {
-  // A cdc_ether / cdc_ncm device should be postponed to a task.
+TEST_F(DeviceInfoTest, CreateDeviceNoDeviceSymlink) {
+  // A device without a device symlink should be postponed to a task.
   EXPECT_CALL(manager_, modem_info()).Times(0);
   EXPECT_CALL(rtnl_handler_, RemoveInterfaceAddress(_, _)).Times(0);
   EXPECT_TRUE(GetDelayedDevices().empty());
   EXPECT_FALSE(CreateDevice(kTestDeviceName, kTestMacAddress0, kTestDeviceIndex,
-                            Technology::kCDCEthernet));
+                            Technology::kNoDeviceSymlink));
   EXPECT_FALSE(GetDelayedDevices().empty());
   EXPECT_EQ(1, GetDelayedDevices().size());
   EXPECT_EQ(kTestDeviceIndex, *GetDelayedDevices().begin());
@@ -622,23 +622,6 @@ TEST_F(DeviceInfoTest, RenamedNonBlockedDevice) {
   // Device entry to be created if the initial device was not blocked.
   EXPECT_EQ(initial_device, renamed_device);
   EXPECT_TRUE(initial_device->technology() == Technology::kUnknown);
-}
-
-TEST_F(DeviceInfoTest, HasSubdir) {
-  base::ScopedTempDir temp_dir;
-  EXPECT_TRUE(temp_dir.CreateUniqueTempDir());
-  EXPECT_TRUE(base::CreateDirectory(temp_dir.GetPath().Append("child1")));
-  base::FilePath child2 = temp_dir.GetPath().Append("child2");
-  EXPECT_TRUE(base::CreateDirectory(child2));
-  base::FilePath grandchild = child2.Append("grandchild");
-  EXPECT_TRUE(base::CreateDirectory(grandchild));
-  EXPECT_TRUE(base::CreateDirectory(grandchild.Append("greatgrandchild")));
-  EXPECT_TRUE(
-      DeviceInfo::HasSubdir(temp_dir.GetPath(), base::FilePath("grandchild")));
-  EXPECT_TRUE(DeviceInfo::HasSubdir(temp_dir.GetPath(),
-                                    base::FilePath("greatgrandchild")));
-  EXPECT_FALSE(
-      DeviceInfo::HasSubdir(temp_dir.GetPath(), base::FilePath("nonexistent")));
 }
 
 TEST_F(DeviceInfoTest, GetMacAddressesFromKernelUnknownDevice) {
@@ -967,15 +950,15 @@ TEST_F(DeviceInfoTest, CreateXFRMInterface) {
   // net_base::RTNLHandler::AddInterface() returns true, but the kernel returns
   // false.
   EXPECT_CALL(rtnl_handler_, AddInterface(kIfName, kLinkKind, _, _))
-      .WillRepeatedly([&](const std::string& interface_name,
-                          const std::string& link_kind,
-                          base::span<const uint8_t> link_info_data,
-                          net_base::RTNLHandler::ResponseCallback
-                              response_callback) {
-        actual_link_info_data = {link_info_data.begin(), link_info_data.end()};
-        registered_response_cb = std::move(response_callback);
-        return true;
-      });
+      .WillRepeatedly(
+          [&](const std::string& interface_name, const std::string& link_kind,
+              base::span<const uint8_t> link_info_data,
+              net_base::RTNLHandler::ResponseCallback response_callback) {
+            actual_link_info_data = {link_info_data.begin(),
+                                     link_info_data.end()};
+            registered_response_cb = std::move(response_callback);
+            return true;
+          });
   EXPECT_TRUE(call_create_xfrm_interface());
   EXPECT_EQ(actual_link_info_data,
             net_base::RTNLMessage::PackAttrs(
@@ -1334,80 +1317,37 @@ TEST_F(DeviceInfoTechnologyTest, CellularQmiWwan) {
   EXPECT_EQ(Technology::kCellular, GetDeviceTechnology());
 }
 
-// Modem with absolute driver path with top-level tty file:
-//   /sys/class/net/dev0/device -> /sys/devices/virtual/0/00
-//   /sys/devices/virtual/0/00/driver -> /drivers/cdc_ether or /drivers/cdc_ncm
-//   /sys/devices/virtual/0/01/tty [empty directory]
-TEST_F(DeviceInfoTechnologyTest, CDCEthernetModem1) {
+// cdc_ether and cdc_ncm devices are always treated as Ethernet, even when
+// the composite USB device also exposes a tty interface.
+TEST_F(DeviceInfoTechnologyTest, CDCEtherAndNcmWithTty) {
   base::FilePath device_root(
       temp_dir_.GetPath().Append("sys/devices/virtual/0"));
   base::FilePath device_path(device_root.Append("00"));
   base::FilePath driver_symlink(device_path.Append("driver"));
   EXPECT_TRUE(base::CreateDirectory(device_path));
   CreateInfoSymLink("device", device_path.value());
-  EXPECT_TRUE(base::CreateSymbolicLink(base::FilePath("/drivers/cdc_ether"),
-                                       driver_symlink));
   EXPECT_TRUE(base::CreateDirectory(device_root.Append("01/tty")));
-  EXPECT_EQ(Technology::kCellular, GetDeviceTechnology());
 
-  EXPECT_TRUE(brillo::DeleteFile(driver_symlink));
-  EXPECT_TRUE(base::CreateSymbolicLink(base::FilePath("/drivers/cdc_ncm"),
-                                       driver_symlink));
-  EXPECT_EQ(Technology::kCellular, GetDeviceTechnology());
-}
-
-// Modem with relative driver path with top-level tty file.
-//   /sys/class/net/dev0/device -> ../../../device_dir/0/00
-//   /sys/device_dir/0/00/driver -> /drivers/cdc_ether or /drivers/cdc_ncm
-//   /sys/device_dir/0/01/tty [empty directory]
-TEST_F(DeviceInfoTechnologyTest, CDCEthernetModem2) {
-  CreateInfoSymLink("device", "../../../device_dir/0/00");
-  base::FilePath device_root(temp_dir_.GetPath().Append("sys/device_dir/0"));
-  base::FilePath device_path(device_root.Append("00"));
-  base::FilePath driver_symlink(device_path.Append("driver"));
-  EXPECT_TRUE(base::CreateDirectory(device_path));
   EXPECT_TRUE(base::CreateSymbolicLink(base::FilePath("/drivers/cdc_ether"),
                                        driver_symlink));
-  EXPECT_TRUE(base::CreateDirectory(device_root.Append("01/tty")));
-  EXPECT_EQ(Technology::kCellular, GetDeviceTechnology());
+  EXPECT_EQ(Technology::kEthernet, GetDeviceTechnology());
 
   EXPECT_TRUE(brillo::DeleteFile(driver_symlink));
   EXPECT_TRUE(base::CreateSymbolicLink(base::FilePath("/drivers/cdc_ncm"),
                                        driver_symlink));
-  EXPECT_EQ(Technology::kCellular, GetDeviceTechnology());
+  EXPECT_EQ(Technology::kEthernet, GetDeviceTechnology());
 }
 
-// Modem with relative driver path with lower-level tty file.
-//   /sys/class/net/dev0/device -> ../../../device_dir/0/00
-//   /sys/device_dir/0/00/driver -> /drivers/cdc_ether or /drivers/cdc_ncm
-//   /sys/device_dir/0/01/yyy/tty [empty directory]
-TEST_F(DeviceInfoTechnologyTest, CDCEthernetModem3) {
-  CreateInfoSymLink("device", "../../../device_dir/0/00");
-  base::FilePath device_root(temp_dir_.GetPath().Append("sys/device_dir/0"));
-  base::FilePath device_path(device_root.Append("00"));
-  base::FilePath driver_symlink(device_path.Append("driver"));
-  EXPECT_TRUE(base::CreateDirectory(device_path));
-  EXPECT_TRUE(base::CreateSymbolicLink(base::FilePath("/drivers/cdc_ether"),
-                                       driver_symlink));
-  EXPECT_TRUE(base::CreateDirectory(device_root.Append("01/yyy/tty")));
-  EXPECT_EQ(Technology::kCellular, GetDeviceTechnology());
-
-  EXPECT_TRUE(brillo::DeleteFile(driver_symlink));
-  EXPECT_TRUE(base::CreateSymbolicLink(base::FilePath("/drivers/cdc_ncm"),
-                                       driver_symlink));
-  EXPECT_EQ(Technology::kCellular, GetDeviceTechnology());
-}
-
-TEST_F(DeviceInfoTechnologyTest, CDCEtherNonModem) {
+TEST_F(DeviceInfoTechnologyTest, CDCEther) {
   CreateInfoSymLink("device", "device_dir");
   CreateInfoSymLink("device_dir/driver", "cdc_ether");
-  EXPECT_EQ(Technology::kCDCEthernet, GetDeviceTechnology());
+  EXPECT_EQ(Technology::kEthernet, GetDeviceTechnology());
 }
 
-TEST_F(DeviceInfoTechnologyTest, CDCNcmNonModem) {
+TEST_F(DeviceInfoTechnologyTest, CDCNcm) {
   CreateInfoSymLink("device", "device_dir");
   CreateInfoSymLink("device_dir/driver", "cdc_ncm");
-  EXPECT_EQ(Technology::kCDCEthernet, GetDeviceTechnology());
+  EXPECT_EQ(Technology::kEthernet, GetDeviceTechnology());
 }
 
 TEST_F(DeviceInfoTechnologyTest, PseudoModem) {
@@ -1459,8 +1399,8 @@ class DeviceInfoDelayedCreationTest : public DeviceInfoTest {
     test_device_info_.AddLinkMsgHandler(*message);
     Mock::VerifyAndClearExpectations(&test_device_info_);
     // We need to insert the device index ourselves since we have mocked
-    // out CreateDevice.  This insertion is tested in CreateDeviceCDCEthernet
-    // above.
+    // out CreateDevice.  This insertion is tested in
+    // CreateDeviceNoDeviceSymlink above.
     GetDelayedDevices().insert(kTestDeviceIndex);
   }
 
@@ -1508,13 +1448,13 @@ TEST_F(DeviceInfoDelayedCreationTest, NoDevices) {
   DelayedDeviceCreationTask();
 }
 
-TEST_F(DeviceInfoDelayedCreationTest, CDCEthernetDevice) {
-  AddDelayedDevice(Technology::kCDCEthernet);
-  EnsureDelayedDevice(Technology::kCDCEthernet, Technology::kEthernet);
+TEST_F(DeviceInfoDelayedCreationTest, NoDeviceSymlinkDevice) {
+  AddDelayedDevice(Technology::kNoDeviceSymlink);
+  EnsureDelayedDevice(Technology::kNoDeviceSymlink, Technology::kEthernet);
 }
 
 TEST_F(DeviceInfoDelayedCreationTest, CellularDevice) {
-  AddDelayedDevice(Technology::kCDCEthernet);
+  AddDelayedDevice(Technology::kNoDeviceSymlink);
   EnsureDelayedDevice(Technology::kCellular, Technology::kCellular);
 }
 
