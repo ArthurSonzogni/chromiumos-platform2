@@ -1,2 +1,0 @@
-[programs]
-foo = { file_name = "foo.bar" }

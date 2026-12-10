@@ -178,7 +178,6 @@ copies.
 | [shill](./shill/) | ChromeOS Connection Manager |
 | [smbfs](./smbfs/) | FUSE-based filesystem for accessing Samba / Windows networking shares |
 | [smbprovider](./smbprovider/) | Daemon for connecting Samba / Windows networking shares to the Files.app |
-| [soul](./soul/) | Daemon and utilities for system logs |
 | [spaced](./spaced/) | Disk space information daemon |
 | [storage_info](./storage_info/) | Helper shell functions for retrieving disk information) |
 | [swap_management](./swap_management/) | Swap management service |
