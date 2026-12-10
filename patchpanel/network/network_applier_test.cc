@@ -407,31 +407,31 @@ TEST_F(NetworkApplierRoutingPolicyTest, DefaultPhysical) {
               AddRule(-1, IsValidRoutingRule(net_base::IPFamily::kIPv6, 1000u,
                                              RT_TABLE_MAIN)))
       .WillOnce(Return(true));
-  // 32761: from 100.115.92.24/29 lookup 249
-  // 32761: from 100.115.92.32/27 lookup 249
-  // 32761: from 100.115.92.64/26 lookup 249
-  // 32761: from 100.115.92.192/26 lookup 249
+  // 32760: from 100.115.92.24/29 lookup 249
+  // 32760: from 100.115.92.32/27 lookup 249
+  // 32760: from 100.115.92.64/26 lookup 249
+  // 32760: from 100.115.92.192/26 lookup 249
   EXPECT_CALL(
       *rule_table_,
-      AddRule(-1, IsValidSrcRule(net_base::IPFamily::kIPv4, 32761u,
+      AddRule(-1, IsValidSrcRule(net_base::IPFamily::kIPv4, 32760u,
                                  *net_base::IPCIDR::CreateFromCIDRString(
                                      "100.115.92.24/29"),
                                  249u)));
   EXPECT_CALL(
       *rule_table_,
-      AddRule(-1, IsValidSrcRule(net_base::IPFamily::kIPv4, 32761u,
+      AddRule(-1, IsValidSrcRule(net_base::IPFamily::kIPv4, 32760u,
                                  *net_base::IPCIDR::CreateFromCIDRString(
                                      "100.115.92.32/27"),
                                  249u)));
   EXPECT_CALL(
       *rule_table_,
-      AddRule(-1, IsValidSrcRule(net_base::IPFamily::kIPv4, 32761u,
+      AddRule(-1, IsValidSrcRule(net_base::IPFamily::kIPv4, 32760u,
                                  *net_base::IPCIDR::CreateFromCIDRString(
                                      "100.115.92.64/26"),
                                  249u)));
   EXPECT_CALL(
       *rule_table_,
-      AddRule(-1, IsValidSrcRule(net_base::IPFamily::kIPv4, 32761u,
+      AddRule(-1, IsValidSrcRule(net_base::IPFamily::kIPv4, 32760u,
                                  *net_base::IPCIDR::CreateFromCIDRString(
                                      "100.115.92.192/26"),
                                  249u)));
@@ -459,8 +459,8 @@ TEST_F(NetworkApplierRoutingPolicyTest, DefaultPhysical) {
                    // 1010:  from all iif eth0 lookup 1003
                    IsValidIifRule(net_base::IPFamily::kIPv4, 1010u, "eth0",
                                   kExpectedTable),
-                   // 32762: from all fwmark 0x4000/0xc000 lookup 1003
-                   IsValidFwMarkRule(net_base::IPFamily::kIPv4, 32762u,
+                   // 32761: from all fwmark 0x4000/0xc000 lookup 1003
+                   IsValidFwMarkRule(net_base::IPFamily::kIPv4, 32761u,
                                      bypass_vpn_fwmark, kExpectedTable),
                    // 32765: from all lookup 1003
                    IsValidRoutingRule(net_base::IPFamily::kIPv4, 32765u,
@@ -483,8 +483,8 @@ TEST_F(NetworkApplierRoutingPolicyTest, DefaultPhysical) {
                    // 1010:  from all iif eth0 lookup 1003
                    IsValidIifRule(net_base::IPFamily::kIPv6, 1010u, "eth0",
                                   kExpectedTable),
-                   // 32762: from all fwmark 0x4000/0xc000 lookup 1003
-                   IsValidFwMarkRule(net_base::IPFamily::kIPv6, 32762u,
+                   // 32761: from all fwmark 0x4000/0xc000 lookup 1003
+                   IsValidFwMarkRule(net_base::IPFamily::kIPv6, 32761u,
                                      bypass_vpn_fwmark, kExpectedTable),
                    // 32765: from all lookup 1003
                    IsValidRoutingRule(net_base::IPFamily::kIPv6, 32765u,
@@ -525,31 +525,31 @@ TEST_F(NetworkApplierRoutingPolicyTest, DefaultVPN) {
   EXPECT_CALL(*rule_table_, GetUserTrafficUids())
       .WillOnce(ReturnRef(user_uids));
 
-  // 32761: from 100.115.92.24/29 lookup 249
-  // 32761: from 100.115.92.32/27 lookup 249
-  // 32761: from 100.115.92.64/26 lookup 249
-  // 32761: from 100.115.92.192/26 lookup 249
+  // 32760: from 100.115.92.24/29 lookup 249
+  // 32760: from 100.115.92.32/27 lookup 249
+  // 32760: from 100.115.92.64/26 lookup 249
+  // 32760: from 100.115.92.192/26 lookup 249
   EXPECT_CALL(
       *rule_table_,
-      AddRule(-1, IsValidSrcRule(net_base::IPFamily::kIPv4, 32761u,
+      AddRule(-1, IsValidSrcRule(net_base::IPFamily::kIPv4, 32760u,
                                  *net_base::IPCIDR::CreateFromCIDRString(
                                      "100.115.92.24/29"),
                                  249u)));
   EXPECT_CALL(
       *rule_table_,
-      AddRule(-1, IsValidSrcRule(net_base::IPFamily::kIPv4, 32761u,
+      AddRule(-1, IsValidSrcRule(net_base::IPFamily::kIPv4, 32760u,
                                  *net_base::IPCIDR::CreateFromCIDRString(
                                      "100.115.92.32/27"),
                                  249u)));
   EXPECT_CALL(
       *rule_table_,
-      AddRule(-1, IsValidSrcRule(net_base::IPFamily::kIPv4, 32761u,
+      AddRule(-1, IsValidSrcRule(net_base::IPFamily::kIPv4, 32760u,
                                  *net_base::IPCIDR::CreateFromCIDRString(
                                      "100.115.92.64/26"),
                                  249u)));
   EXPECT_CALL(
       *rule_table_,
-      AddRule(-1, IsValidSrcRule(net_base::IPFamily::kIPv4, 32761u,
+      AddRule(-1, IsValidSrcRule(net_base::IPFamily::kIPv4, 32760u,
                                  *net_base::IPCIDR::CreateFromCIDRString(
                                      "100.115.92.192/26"),
                                  249u)));
@@ -565,11 +565,11 @@ TEST_F(NetworkApplierRoutingPolicyTest, DefaultVPN) {
                    // 10:    from all oif tun0 lookup 1011
                    IsValidOifRule(net_base::IPFamily::kIPv4, 10u, "tun0",
                                   kExpectedTable),
-                   // 32763: from all uidrange ()-() lookup 1011
-                   IsValidUidRule(net_base::IPFamily::kIPv4, 32763u, 100u,
+                   // 32762: from all uidrange ()-() lookup 1011
+                   IsValidUidRule(net_base::IPFamily::kIPv4, 32762u, 100u,
                                   kExpectedTable),
-                   // 32763: from all fwmark 0x8000/0xc000 lookup 1011
-                   IsValidFwMarkRule(net_base::IPFamily::kIPv4, 32763u,
+                   // 32762: from all fwmark 0x8000/0xc000 lookup 1011
+                   IsValidFwMarkRule(net_base::IPFamily::kIPv4, 32762u,
                                      route_on_vpn_fwmark, kExpectedTable),
                    // IPv6 rules:
                    // 10:    from all fwmark 0x3f30000/0xffff0000 lookup 1011
@@ -578,11 +578,11 @@ TEST_F(NetworkApplierRoutingPolicyTest, DefaultVPN) {
                    // 10:    from all oif tun0 lookup 1011
                    IsValidOifRule(net_base::IPFamily::kIPv6, 10u, "tun0",
                                   kExpectedTable),
-                   // 32763: from all uidrange ()-() lookup 1011
-                   IsValidUidRule(net_base::IPFamily::kIPv6, 32763u, 100u,
+                   // 32762: from all uidrange ()-() lookup 1011
+                   IsValidUidRule(net_base::IPFamily::kIPv6, 32762u, 100u,
                                   kExpectedTable),
-                   // 32763: from all fwmark 0x8000/0xc000 lookup 1011
-                   IsValidFwMarkRule(net_base::IPFamily::kIPv6, 32763u,
+                   // 32762: from all fwmark 0x8000/0xc000 lookup 1011
+                   IsValidFwMarkRule(net_base::IPFamily::kIPv6, 32762u,
                                      route_on_vpn_fwmark, kExpectedTable))))
       .WillOnce(Return(true));
 
@@ -637,11 +637,11 @@ TEST_F(NetworkApplierRoutingPolicyTest,
               // 1020:  from all iif wlan0 lookup 1004
               IsValidIifRule(net_base::IPFamily::kIPv4, 1020u, kInterfaceName,
                              kExpectedTable),
-              // 32764: from all to 203.0.113.0/26 lookup 1004
-              IsValidDstRule(net_base::IPFamily::kIPv4, 32764u,
+              // 32763: from all to 203.0.113.0/26 lookup 1004
+              IsValidDstRule(net_base::IPFamily::kIPv4, 32763u,
                              net_base::IPCIDR(rfc3442_dsts[0]), kExpectedTable),
-              // 32764: from all to 203.0.113.128/26 lookup 1004
-              IsValidDstRule(net_base::IPFamily::kIPv4, 32764u,
+              // 32763: from all to 203.0.113.128/26 lookup 1004
+              IsValidDstRule(net_base::IPFamily::kIPv4, 32763u,
                              net_base::IPCIDR(rfc3442_dsts[1]), kExpectedTable),
               // IPv6 rules:
               // 1020:  from all to 2001:db8:0:1000::abcd/64 lookup 1004

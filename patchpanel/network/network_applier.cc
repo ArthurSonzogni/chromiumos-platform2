@@ -60,22 +60,30 @@ constexpr uint32_t kPriorityStep = 10;
 // after the main table rule.
 constexpr uint32_t kPhysicalPriorityOffset = 1000;
 // Priority for rules routing traffic from certain VMs through CLAT.
-constexpr uint32_t kClatRulePriority =
-    RoutingPolicyService::kRulePriorityMain - 5;
+constexpr uint32_t kGuestClatRulePriority =
+    RoutingPolicyService::kRulePriorityMain - 6;
 // Priority for rules routing traffic with BYPASS_VPN mark to the default
 // physical network.
 constexpr uint32_t kBypassVpnRulePriority =
-    RoutingPolicyService::kRulePriorityMain - 4;
+    RoutingPolicyService::kRulePriorityMain - 5;
 // Priority for VPN rules routing traffic or specific uids with the routing
 // table of a VPN connection.
 constexpr uint32_t kVpnUidRulePriority =
-    RoutingPolicyService::kRulePriorityMain - 3;
+    RoutingPolicyService::kRulePriorityMain - 4;
 // Priority for rules corresponding to DHCP Option 121 classless static routes.
-// Allowed dsts rules are added right before the catchall rule. In this way,
-// existing traffic from a different interface or VPN rules will not be "stolen"
-// by these rules and sent out of the wrong interface, but the routes added to
-// |table_id| will not be ignored.
+// Allowed dsts rules are added after VPN rules and before the host-user CLAT
+// and catchall rules. In this way, existing traffic from a different interface
+// or VPN rules will not be "stolen" by these rules and sent out of the wrong
+// interface, while the routes added to |table_id| will not be shadowed by the
+// host-user CLAT or catchall rules.
 constexpr uint32_t kDstRulePriority =
+    RoutingPolicyService::kRulePriorityMain - 3;
+// Priority for rules routing host user IPv4 traffic through CLAT, as opposed to
+// kGuestClatRulePriority which routes guest VM traffic. Placed below VPN and
+// kDstRulePriority rules so active VPNs take precedence and host-user CLAT
+// rules (which match all destinations by UID) do not shadow DHCP Option 121
+// static routes on a secondary IPv4 interface.
+[[maybe_unused]] constexpr uint32_t kHostUserClatRulePriority =
     RoutingPolicyService::kRulePriorityMain - 2;
 // Priority for the rule sending any remaining traffic to the default physical
 // interface.
@@ -233,7 +241,7 @@ void NetworkApplier::ApplyRoutingPolicy(
     // get to catch-all rule.
     for (const auto& src : kCrosVmSrcIP) {
       auto clat_table_rule = RoutingPolicyEntry(net_base::IPFamily::kIPv4);
-      clat_table_rule.priority = kClatRulePriority;
+      clat_table_rule.priority = kGuestClatRulePriority;
       clat_table_rule.table = RoutingTable::kClatRoutingTableId;
       clat_table_rule.src = net_base::IPCIDR(src);
       rule_table_->AddRule(-1, clat_table_rule);
