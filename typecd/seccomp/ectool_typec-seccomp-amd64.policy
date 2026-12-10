@@ -70,3 +70,4 @@ getrandom: arg2 in ~GRND_RANDOM
 pread64: 1
 statx: 1
 futex: 1
+fcntl: arg1 == F_GETFD

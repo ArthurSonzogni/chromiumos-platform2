@@ -75,3 +75,5 @@ fstatat64: 1
 ugetrlimit: 1
 futex: 1
 futex_time64: 1
+fcntl: arg1 == F_GETFD
+fcntl64: arg1 == F_GETFD
