@@ -1124,7 +1124,7 @@ void AddArcFlags(ChromiumCommandBuilder* builder,
   if (builder->UseFlagIsSet("arc_force_2x_scaling")) {
     builder->AddArg("--force-remote-shell-scale=2");
   }
-  if (builder->UseFlagIsSet("arcvm") && !builder->UseFlagIsSet("arcpp")) {
+  if (builder->UseFlagIsSet("arcvm")) {
     builder->AddArg("--enable-arcvm");
   }
   if (builder->UseFlagIsSet("arcvm_data_migration")) {
