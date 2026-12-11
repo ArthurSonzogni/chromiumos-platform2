@@ -52,17 +52,12 @@ namespace {
 // Android UID and GID values are taken from
 // system/core/libcutils/include/private/android_filesystem_config.h in the
 // Android codebase.
-constexpr uid_t kAndroidRootUid = 0;
-constexpr uid_t kAndroidMediaRwUid = 1023;
 constexpr uid_t kAndroidAppUidStart = 10000;
 constexpr uid_t kAndroidAppUidEnd = 19999;
 constexpr uid_t kAndroidAppUidStartInCrOS = kAndroidAppUidStart + USER_NS_SHIFT;
 constexpr uid_t kAndroidAppUidEndInCrOS = kAndroidAppUidEnd + USER_NS_SHIFT;
 
-constexpr gid_t kAndroidSdcardGid = 1015;
-constexpr gid_t kAndroidMediaRwGid = 1023;
 constexpr gid_t kAndroidExternalStorageGid = 1077;
-constexpr gid_t kAndroidEverybodyGid = 9997;
 
 constexpr char kCrosMountPassthroughFsContext[] =
     "u:object_r:cros_mount_passthrough_fs:s0";
@@ -510,28 +505,14 @@ int main(int argc, char** argv) {
     LOG(ERROR) << "--fuse_umask must be specified.";
     return 1;
   }
-  if (USE_ARCPP) {
-    if (FLAGS_fuse_uid != kAndroidRootUid &&
-        FLAGS_fuse_uid != kAndroidMediaRwUid) {
-      LOG(ERROR) << "Invalid FUSE file system UID: " << FLAGS_fuse_uid;
-      return 1;
-    }
-    if (FLAGS_fuse_gid != kAndroidSdcardGid &&
-        FLAGS_fuse_gid != kAndroidMediaRwGid &&
-        FLAGS_fuse_gid != kAndroidEverybodyGid) {
-      LOG(ERROR) << "Invalid FUSE file system GID: " << FLAGS_fuse_gid;
-      return 1;
-    }
-  } else {
-    if (FLAGS_fuse_uid < kAndroidAppUidStart ||
-        FLAGS_fuse_uid > kAndroidAppUidEnd) {
-      LOG(ERROR) << "Invalid FUSE file system UID: " << FLAGS_fuse_uid;
-      return 1;
-    }
-    if (FLAGS_fuse_gid != kAndroidExternalStorageGid) {
-      LOG(ERROR) << "Invalid FUSE file system GID: " << FLAGS_fuse_gid;
-      return 1;
-    }
+  if (FLAGS_fuse_uid < kAndroidAppUidStart ||
+      FLAGS_fuse_uid > kAndroidAppUidEnd) {
+    LOG(ERROR) << "Invalid FUSE file system UID: " << FLAGS_fuse_uid;
+    return 1;
+  }
+  if (FLAGS_fuse_gid != kAndroidExternalStorageGid) {
+    LOG(ERROR) << "Invalid FUSE file system GID: " << FLAGS_fuse_gid;
+    return 1;
   }
   if (FLAGS_android_app_access_type.empty()) {
     LOG(ERROR) << "--android_app_access_type must be specified.";

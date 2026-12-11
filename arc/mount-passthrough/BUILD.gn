@@ -35,7 +35,6 @@ executable("mount-passthrough") {
     "mount-passthrough-util.cc",
     "mount-passthrough.cc",
   ]
-  defines = [ "USE_ARCPP=${use.arcpp}" ]
   configs += [ ":mount-passthrough_config" ]
   install_path = "bin"
 }
