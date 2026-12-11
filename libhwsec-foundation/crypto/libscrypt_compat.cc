@@ -6,7 +6,6 @@
 
 #include <bit>
 
-#include <base/bits.h>
 #include <base/check_op.h>
 #include <base/logging.h>
 #include <base/sys_byteorder.h>
@@ -79,11 +78,13 @@ void GenerateHeader(const brillo::Blob& salt,
                     const ScryptParameters& params,
                     LibScryptHeader* header_struct) {
   DCHECK_EQ(kLibScryptSaltSize, salt.size());
+  CHECK_GT(params.n_factor, 0);
 
   *header_struct = {
       {'s', 'c', 'r', 'y', 'p', 't'},
       0,
-      static_cast<uint8_t>(base::bits::Log2Ceiling(params.n_factor)),
+      static_cast<uint8_t>(
+          std::bit_width(static_cast<uint32_t>(params.n_factor - 1))),
       std::byteswap(params.r_factor),
       std::byteswap(params.p_factor)};
 
