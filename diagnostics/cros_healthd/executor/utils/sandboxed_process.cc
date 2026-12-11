@@ -191,6 +191,7 @@ bool SandboxedProcess::Start() {
   for (const std::string& arg : command_) {
     BrilloProcessAddArg(arg);
   }
+  SetCloseUnusedFileDescriptors(true);
   return BrilloProcessStart();
 }
 

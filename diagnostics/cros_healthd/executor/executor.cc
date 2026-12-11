@@ -560,6 +560,7 @@ void Executor::FetchCrashFromCrashSender(
   auto subprocess = std::make_unique<brillo::ProcessImpl>();
   subprocess->AddArg(path::kCrashSenderBinary);
   subprocess->AddArg("--dry_run");
+  subprocess->SetCloseUnusedFileDescriptors(true);
   RunAndWaitProcess(std::move(subprocess), std::move(callback));
 }
 
