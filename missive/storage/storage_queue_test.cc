@@ -68,6 +68,7 @@ using ::testing::Property;
 using ::testing::Return;
 using ::testing::Sequence;
 using ::testing::StrEq;
+using ::testing::StrNe;
 using ::testing::WithArg;
 using ::testing::WithoutArgs;
 
@@ -1166,6 +1167,20 @@ TEST_P(StorageQueueTest,
       /*recursive=*/false, base::FileEnumerator::FILES,
       base::StrCat({StorageDirectory::kMetadataFileNamePrefix, ".*"}));
 
+  // Multi-generation queues should not emit legacy-queue DATA_LOSS UMA.
+  EXPECT_CALL(analytics::Metrics::TestEnvironment::GetMockMetricsLibrary(),
+              SendEnumToUMA(
+                  StrNe(StorageQueue::kLegacyQueueDataLossActionUmaName), _, _))
+      .WillRepeatedly(Return(true));
+  EXPECT_CALL(analytics::Metrics::TestEnvironment::GetMockMetricsLibrary(),
+              SendEnumToUMA(
+                  StrEq(StorageQueue::kLegacyQueueDataLossActionUmaName), _, _))
+      .Times(0);
+  EXPECT_CALL(analytics::Metrics::TestEnvironment::GetMockMetricsLibrary(),
+              SendToUMA(StrEq(StorageQueue::kLegacyQueueErasedDataSizeUmaName),
+                        _, _, _, _))
+      .Times(0);
+
   // Avoid init resume upload upon non-empty queue restart.
   {
     test::TestCallbackAutoWaiter waiter;
@@ -1180,6 +1195,7 @@ TEST_P(StorageQueueTest,
 
     // Reopen, starting a new generation.
     CreateTestStorageQueueOrDie(BuildStorageQueueOptionsPeriodic());
+    task_environment_.RunUntilIdle();  // For asynchronous UMA upload.
   }
 
   WriteStringOrDie(kMoreData[0]);
@@ -1247,12 +1263,51 @@ TEST_P(StorageQueueTest, LegacyQueueReopenWithMissingMetadataIsErased) {
       /*recursive=*/false, base::FileEnumerator::FILES,
       base::StrCat({StorageDirectory::kMetadataFileNamePrefix, ".*"}));
 
+  // Compute total on-disk data size before reopening so we can verify the
+  // dropped-size UMA sample.
+  uint64_t expected_erased_bytes = 0u;
+  {
+    base::FileEnumerator dir_enum(options.directory(), /*recursive=*/false,
+                                  base::FileEnumerator::FILES,
+                                  base::StrCat({options.file_prefix(), ".*"}));
+    for (auto full_name = dir_enum.Next(); !full_name.empty();
+         full_name = dir_enum.Next()) {
+      const int64_t file_size = dir_enum.GetInfo().GetSize();
+      ASSERT_GE(file_size, 0);
+      expected_erased_bytes += static_cast<uint64_t>(file_size);
+    }
+  }
+  ASSERT_GT(expected_erased_bytes, 0u);
+  const int expected_erased_kib =
+      static_cast<int>((expected_erased_bytes + 1023u) / 1024u);
+
+  EXPECT_CALL(analytics::Metrics::TestEnvironment::GetMockMetricsLibrary(),
+              SendEnumToUMA(
+                  StrNe(StorageQueue::kLegacyQueueDataLossActionUmaName), _, _))
+      .WillRepeatedly(Return(true));
+  EXPECT_CALL(
+      analytics::Metrics::TestEnvironment::GetMockMetricsLibrary(),
+      SendEnumToUMA(StrEq(StorageQueue::kLegacyQueueDataLossActionUmaName),
+                    Eq(static_cast<int>(
+                        StorageQueue::LegacyQueueDataLossAction::kErased)),
+                    Eq(static_cast<int>(
+                        StorageQueue::LegacyQueueDataLossAction::kMaxValue))))
+      .WillOnce(Return(true));
+  EXPECT_CALL(analytics::Metrics::TestEnvironment::GetMockMetricsLibrary(),
+              SendToUMA(StrEq(StorageQueue::kLegacyQueueErasedDataSizeUmaName),
+                        Eq(expected_erased_kib),
+                        Eq(StorageQueue::kLegacyQueueErasedDataSizeMinKiB),
+                        Eq(StorageQueue::kLegacyQueueErasedDataSizeMaxKiB),
+                        Eq(StorageQueue::kLegacyQueueErasedDataSizeBuckets)))
+      .WillOnce(Return(true));
+
   // Reopen. Metadata cannot be restored (DATA_LOSS), so the legacy queue is
   // erased; being empty, it does not trigger init resume upload.
   EXPECT_CALL(set_mock_uploader_expectations_,
               Call(Eq(UploaderInterface::UploadReason::INIT_RESUME)))
       .Times(0);
   CreateTestStorageQueueOrDie(BuildStorageQueueOptionsPeriodic());
+  task_environment_.RunUntilIdle();  // For asynchronous UMA upload.
 
   // Old files on disk and their disk-space reservations should be gone.
   EXPECT_TRUE(base::IsDirectoryEmpty(options.directory()));
@@ -1308,6 +1363,23 @@ TEST_P(StorageQueueTest,
       /*recursive=*/false, base::FileEnumerator::FILES,
       base::StrCat({StorageDirectory::kMetadataFileNamePrefix, ".*"}));
 
+  EXPECT_CALL(analytics::Metrics::TestEnvironment::GetMockMetricsLibrary(),
+              SendEnumToUMA(
+                  StrNe(StorageQueue::kLegacyQueueDataLossActionUmaName), _, _))
+      .WillRepeatedly(Return(true));
+  EXPECT_CALL(
+      analytics::Metrics::TestEnvironment::GetMockMetricsLibrary(),
+      SendEnumToUMA(
+          StrEq(StorageQueue::kLegacyQueueDataLossActionUmaName),
+          Eq(static_cast<int>(StorageQueue::LegacyQueueDataLossAction::kKept)),
+          Eq(static_cast<int>(
+              StorageQueue::LegacyQueueDataLossAction::kMaxValue))))
+      .WillOnce(Return(true));
+  EXPECT_CALL(analytics::Metrics::TestEnvironment::GetMockMetricsLibrary(),
+              SendToUMA(StrEq(StorageQueue::kLegacyQueueErasedDataSizeUmaName),
+                        _, _, _, _))
+      .Times(0);
+
   // Avoid init resume upload upon non-empty queue restart.
   {
     test::TestCallbackAutoWaiter waiter;
@@ -1323,6 +1395,7 @@ TEST_P(StorageQueueTest,
     // Reopen. Metadata cannot be restored (DATA_LOSS), but the queue is
     // kept.
     CreateTestStorageQueueOrDie(BuildStorageQueueOptionsPeriodic());
+    task_environment_.RunUntilIdle();  // For asynchronous UMA upload.
   }
 
   WriteStringOrDie(kMoreData[0]);

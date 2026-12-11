@@ -89,6 +89,21 @@ class StorageQueue : public base::RefCountedDeleteOnSequence<StorageQueue> {
     kMaxValue = 14
   };
 
+  // Outcome when a legacy (single-generation) queue encounters unrecoverable
+  // DATA_LOSS during Init().
+  //
+  // Update MissiveLegacyQueueDataLossAction in
+  // tools/metrics/histograms/metadata/platform/enums.xml when adding new
+  // values.
+  //
+  // These values are persisted to logs. Entries should not be renumbered and
+  // numeric values should never be reused.
+  enum class LegacyQueueDataLossAction : int {
+    kKept = 0,
+    kErased = 1,
+    kMaxValue = 2,  // Exclusive max for analytics::Metrics::SendEnumToUMA.
+  };
+
   // Declaration of a callback to be invoked once queue initialization has
   // finished or failed.
   using QueueInitCb = base::OnceCallback<void(Status)>;
@@ -143,6 +158,15 @@ class StorageQueue : public base::RefCountedDeleteOnSequence<StorageQueue> {
       "Platform.Missive.ResourceExhaustedCase";
   static constexpr char kStorageDegradationAmount[] =
       "Platform.Missive.StorageDegradationAmount";
+  static constexpr char kLegacyQueueDataLossActionUmaName[] =
+      "Platform.Missive.LegacyQueueDataLossAction";
+  static constexpr char kLegacyQueueErasedDataSizeUmaName[] =
+      "Platform.Missive.LegacyQueueErasedDataSize";
+  // Range (in KiB; StorageOptions caps reserved disk space at 64 MiB, plus
+  // 1 MiB headroom) and bucket count for `kLegacyQueueErasedDataSizeUmaName`.
+  static constexpr int kLegacyQueueErasedDataSizeMinKiB = 1;
+  static constexpr int kLegacyQueueErasedDataSizeMaxKiB = 65 * 1024;
+  static constexpr int kLegacyQueueErasedDataSizeBuckets = 50;
 
   // Creates StorageQueue instance with the specified options and returns it.
   // Starts asynchronous initialization, that will run `initialized_cb` callback

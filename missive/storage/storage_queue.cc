@@ -322,9 +322,21 @@ Status StorageQueue::DoInit() {
       // Additionally, perform a full reset if a legacy queue encounters
       // unrecoverable DATA_LOSS, erasing its files so it does not stay stuck
       // indefinitely (see b/458321208).
+      const bool legacy_data_loss = generation_id_ > 0 &&
+                                    generation_guid_.empty() &&
+                                    status.error_code() == error::DATA_LOSS;
       const bool force_legacy_reset =
-          options_.erase_legacy_queue_on_data_loss() &&
-          generation_guid_.empty() && status.error_code() == error::DATA_LOSS;
+          legacy_data_loss && options_.erase_legacy_queue_on_data_loss();
+      if (legacy_data_loss) {
+        const auto action = force_legacy_reset
+                                ? LegacyQueueDataLossAction::kErased
+                                : LegacyQueueDataLossAction::kKept;
+        const auto res = analytics::Metrics::SendEnumToUMA(
+            kLegacyQueueDataLossActionUmaName, action);
+        LOG_IF(ERROR, !res)
+            << "SendEnumToUMA failure, " << kLegacyQueueDataLossActionUmaName
+            << " " << static_cast<int>(action);
+      }
       if (generation_id_ <= 0 || force_legacy_reset) {
         if (generation_id_ <= 0) {
           LOG(ERROR)
@@ -332,6 +344,19 @@ Status StorageQueue::DoInit() {
         } else {
           LOG(ERROR) << "Legacy queue " << options_.directory().MaybeAsASCII()
                      << " encountered DATA_LOSS, performing full reset";
+          uint64_t erased_bytes = 0u;
+          for (const auto& [_, file] : files_) {
+            erased_bytes += file->size();
+          }
+          const int erased_kib = UmaCeil(erased_bytes, 1024u);
+          const auto res = analytics::Metrics::SendToUMA(
+              kLegacyQueueErasedDataSizeUmaName, erased_kib,
+              kLegacyQueueErasedDataSizeMinKiB,
+              kLegacyQueueErasedDataSizeMaxKiB,
+              kLegacyQueueErasedDataSizeBuckets);
+          LOG_IF(ERROR, !res)
+              << "SendToUMA failure, " << kLegacyQueueErasedDataSizeUmaName
+              << " " << erased_kib;
         }
         generation_id_ = 0;
         next_sequencing_id_ = 0;
