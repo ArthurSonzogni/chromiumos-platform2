@@ -352,6 +352,8 @@ bool EapCredentials::IsConnectableUsingPassphrase() const {
 
 void EapCredentials::Load(const StoreInterface* storage,
                           const std::string& id) {
+  ResetProperties();
+
   // Authentication properties.
   storage->GetString(id, kStorageCredentialEapAnonymousIdentity,
                      &anonymous_identity_);
@@ -381,8 +383,11 @@ void EapCredentials::Load(const StoreInterface* storage,
   storage->GetBool(id, kStorageEapUseSystemCAs, &use_system_cas_);
   // Fix possible slot ID instability. If the slot type is unknown, no need to
   // replace the slot ID.
-  pkcs11::Slot slot;
-  storage->GetInt(id, kStorageEapSlot, reinterpret_cast<int*>(&slot));
+  int slot_int = pkcs11::kUnknown;
+  if (!storage->GetInt(id, kStorageEapSlot, &slot_int)) {
+    return;
+  }
+  const auto slot = static_cast<pkcs11::Slot>(slot_int);
   if (slot == pkcs11::kUnknown || !slot_getter_) {
     return;
   }
@@ -392,6 +397,7 @@ void EapCredentials::Load(const StoreInterface* storage,
 }
 
 void EapCredentials::Load(const KeyValueStore& store) {
+  CancelPendingSlotIdReplacement();
   ca_cert_id_ = store.Lookup<std::string>(kEapCaCertIdProperty, std::string());
   ca_cert_pem_ = store.Lookup<Strings>(kEapCaCertPemProperty, Strings());
   eap_ = store.Lookup<std::string>(kEapMethodProperty, std::string());
@@ -420,6 +426,7 @@ void EapCredentials::Load(const KeyValueStore& store) {
 }
 
 void EapCredentials::Load(const EapCredentials& eap) {
+  CancelPendingSlotIdReplacement();
   ca_cert_id_ = eap.ca_cert_id_;
   ca_cert_pem_ = eap.ca_cert_pem_;
   eap_ = eap.eap_;
@@ -560,7 +567,13 @@ void EapCredentials::Save(StoreInterface* storage,
   storage->SetBool(id, kStorageEapUseSystemCAs, use_system_cas_);
 }
 
-void EapCredentials::Reset() {
+void EapCredentials::CancelPendingSlotIdReplacement() {
+  weak_factory_.InvalidateWeakPtrs();
+}
+
+void EapCredentials::ResetProperties() {
+  CancelPendingSlotIdReplacement();
+
   // Authentication properties.
   anonymous_identity_ = "";
   cert_id_ = "";
@@ -577,11 +590,15 @@ void EapCredentials::Reset() {
   domain_suffix_match_list_.clear();
   eap_ = "";
   inner_eap_ = "";
+  tls_version_max_ = "";
   subject_match_ = "";
   subject_alternative_name_match_list_.clear();
   use_system_cas_ = true;
   use_proactive_key_caching_ = false;
+}
 
+void EapCredentials::Reset() {
+  ResetProperties();
   slot_getter_ = nullptr;
 }
 

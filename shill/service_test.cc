@@ -571,6 +571,44 @@ TEST_F(ServiceTest, LoadEap) {
   EXPECT_TRUE(service2_->has_ever_connected());
 }
 
+TEST_F(ServiceTest, LoadEapResetsUnsetFields) {
+  FakeStore user_storage;
+  user_storage.SetString(storage_id_, EapCredentials::kStorageEapEap,
+                         kEapMethodTLS);
+  user_storage.SetString(storage_id_, EapCredentials::kStorageEapCertID,
+                         "1:AAAAAAAA");
+  user_storage.SetString(storage_id_, EapCredentials::kStorageEapKeyID,
+                         "1:AAAAAAAA");
+  user_storage.SetString(storage_id_, EapCredentials::kStorageEapPin, "111111");
+  user_storage.SetString(storage_id_,
+                         EapCredentials::kStorageCredentialEapIdentity,
+                         "user@example.com");
+
+  auto* eap = new EapCredentials();
+  ASSERT_FALSE(service2_->eap());
+  service2_->SetEapCredentials(eap);
+
+  EXPECT_TRUE(service2_->Load(&user_storage));
+  EXPECT_EQ(service2_->eap()->method(), kEapMethodTLS);
+  EXPECT_EQ(service2_->eap()->cert_id(), "1:AAAAAAAA");
+  EXPECT_EQ(service2_->eap()->key_id(), "1:AAAAAAAA");
+  EXPECT_EQ(service2_->eap()->pin(), "111111");
+  EXPECT_EQ(service2_->eap()->identity(), "user@example.com");
+
+  // Reloading from a fallback profile (without Unload()) that uses PEAP and
+  // omits client cert/key/PIN/identity must clear the previous profile's EAP
+  // fields.
+  FakeStore default_storage;
+  default_storage.SetString(storage_id_, EapCredentials::kStorageEapEap,
+                            kEapMethodPEAP);
+  EXPECT_TRUE(service2_->Load(&default_storage));
+  EXPECT_EQ(service2_->eap()->method(), kEapMethodPEAP);
+  EXPECT_TRUE(service2_->eap()->cert_id().empty());
+  EXPECT_TRUE(service2_->eap()->key_id().empty());
+  EXPECT_TRUE(service2_->eap()->pin().empty());
+  EXPECT_TRUE(service2_->eap()->identity().empty());
+}
+
 TEST_F(ServiceTest, GetEapPassphrase) {
   std::string kPassword = "random-string";
   auto* eap = new EapCredentials();

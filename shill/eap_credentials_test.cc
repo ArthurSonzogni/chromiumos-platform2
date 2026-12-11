@@ -10,6 +10,7 @@
 #include <utility>
 #include <vector>
 
+#include <base/functional/callback.h>
 #include <base/stl_util.h>
 #include <base/strings/stringprintf.h>
 #include <chromeos/dbus/service_constants.h>
@@ -76,6 +77,9 @@ class EapCredentialsTest : public testing::Test {
   }
   void SetTLSVersionMax(const std::string& tls_version_max) {
     eap_.tls_version_max_ = tls_version_max;
+  }
+  void SetSubjectMatch(const std::string& subject_match) {
+    eap_.subject_match_ = subject_match;
   }
   void SetKeyId(const std::string& key_id) { eap_.key_id_ = key_id; }
   const std::string& GetPassword() { return eap_.password_; }
@@ -323,6 +327,141 @@ TEST_F(EapCredentialsTest, LoadAndSave) {
   EXPECT_TRUE(store.GetString(
       kId, EapCredentials::kStorageCredentialEapPassword, &password));
   EXPECT_EQ(password, kPassword);
+}
+
+TEST_F(EapCredentialsTest, LoadResetsUnsetFields) {
+  // Populate every EAP property with non-default values.
+  SetAnonymousIdentity("anon");
+  SetCACertId("ca-cert-id");
+  SetCACertPEM(kPemCert);
+  SetCertId("1:AAAAAAAA");
+  SetEap(kEapMethodTLS);
+  SetIdentity("user@example.com");
+  SetInnerEap("auth=PAP");
+  SetTLSVersionMax("1.1");
+  SetSubjectMatch("radius.user.example.com");
+  SetKeyId("1:AAAAAAAA");
+  SetPassword("secret");
+  SetPin("111111");
+  SetUseSystemCAs(false);
+  SetUseProactiveKeyCaching(true);
+  SetUseLoginPassword(true);
+  SetSubjectAlternativeNameMatch({"{\"Type\":\"DNS\",\"Value\":\"a.com\"}"});
+  SetDomainSuffixMatch({"user.example.com"});
+  const std::string kKeyManagement("WPA-EAP");
+  eap_.SetKeyManagement(kKeyManagement, nullptr);
+  ASSERT_FALSE(IsReset());
+
+  // Loading from a store that omits all EAP keys resets every property to its
+  // default while preserving key_management_.
+  FakeStore empty_store;
+  const std::string kId("storage-id");
+  eap_.Load(&empty_store, kId);
+  EXPECT_TRUE(IsReset());
+  EXPECT_EQ(kKeyManagement, GetKeyManagement());
+
+  // Re-populate as EAP-TLS, then load a PEAP entry saved via Save() that omits
+  // client cert/key/PIN/CA PEM/subject match/TLS version max.
+  SetAnonymousIdentity("anon");
+  SetCACertId("ca-cert-id");
+  SetCACertPEM(kPemCert);
+  SetCertId("1:AAAAAAAA");
+  SetEap(kEapMethodTLS);
+  SetIdentity("user@example.com");
+  SetInnerEap("auth=PAP");
+  SetTLSVersionMax("1.1");
+  SetSubjectMatch("radius.user.example.com");
+  SetKeyId("1:AAAAAAAA");
+  SetPassword("user-password");
+  SetPin("111111");
+  SetUseSystemCAs(false);
+  SetUseProactiveKeyCaching(true);
+  SetUseLoginPassword(true);
+  SetSubjectAlternativeNameMatch({"{\"Type\":\"DNS\",\"Value\":\"a.com\"}"});
+  SetDomainSuffixMatch({"user.example.com"});
+
+  EapCredentials device_eap;
+  device_eap.eap_ = kEapMethodPEAP;
+  device_eap.identity_ = "device@example.com";
+  device_eap.SetKeyManagement(kKeyManagement, nullptr);
+  FakeStore device_store;
+  device_eap.Save(&device_store, kId, /*save_credentials=*/true);
+
+  eap_.Load(&device_store, kId);
+  EXPECT_EQ(kEapMethodPEAP, eap_.method());
+  EXPECT_EQ("device@example.com", eap_.identity());
+  EXPECT_EQ(kKeyManagement, eap_.key_management());
+  EXPECT_TRUE(eap_.anonymous_identity_.empty());
+  EXPECT_TRUE(eap_.cert_id_.empty());
+  EXPECT_TRUE(eap_.key_id_.empty());
+  EXPECT_TRUE(eap_.password_.empty());
+  EXPECT_TRUE(eap_.pin_.empty());
+  EXPECT_TRUE(eap_.ca_cert_id_.empty());
+  EXPECT_TRUE(eap_.ca_cert_pem_.empty());
+  EXPECT_TRUE(eap_.inner_eap_.empty());
+  EXPECT_TRUE(eap_.tls_version_max_.empty());
+  EXPECT_TRUE(eap_.subject_match_.empty());
+  EXPECT_TRUE(eap_.subject_alternative_name_match_list_.empty());
+  EXPECT_TRUE(eap_.domain_suffix_match_list_.empty());
+  EXPECT_TRUE(eap_.use_system_cas_);
+  EXPECT_FALSE(eap_.use_proactive_key_caching_);
+  EXPECT_FALSE(eap_.use_login_password_);
+}
+
+TEST_F(EapCredentialsTest, LoadPreservesSlotGetter) {
+  SetPassword("stale-password");
+  SetSubjectMatch("stale-subject");
+
+  FakeStore store;
+  const std::string kId("storage-id");
+  const std::string kOutdatedCertId("2:AAAAAAAA");
+  const std::string kExpectedCertId("1:AAAAAAAA");
+  store.SetString(kId, EapCredentials::kStorageEapCertID, kOutdatedCertId);
+  store.SetString(kId, EapCredentials::kStorageEapKeyID, kOutdatedCertId);
+  store.SetInt(kId, EapCredentials::kStorageEapSlot, pkcs11::kUser);
+
+  eap_.SetEapSlotGetter(slot_getter_.GetWeakPtr());
+  EXPECT_CALL(slot_getter_,
+              GetPkcs11SlotIdWithRetries(pkcs11::Slot::kUser, _, _))
+      .WillOnce(WithArg<1>([](base::OnceCallback<void(CK_SLOT_ID)> callback) {
+        std::move(callback).Run(1);
+      }));
+  eap_.Load(&store, kId);
+
+  EXPECT_EQ(kExpectedCertId, eap_.cert_id_);
+  EXPECT_EQ(kExpectedCertId, eap_.key_id_);
+  EXPECT_TRUE(eap_.password_.empty());
+  EXPECT_TRUE(eap_.subject_match_.empty());
+}
+
+TEST_F(EapCredentialsTest, LoadCancelsPendingSlotIdReplacement) {
+  FakeStore tls_store;
+  const std::string kId("storage-id");
+  tls_store.SetString(kId, EapCredentials::kStorageEapCertID, "2:AAAAAAAA");
+  tls_store.SetString(kId, EapCredentials::kStorageEapKeyID, "2:AAAAAAAA");
+  tls_store.SetInt(kId, EapCredentials::kStorageEapSlot, pkcs11::kUser);
+
+  base::OnceCallback<void(CK_SLOT_ID)> pending_callback;
+  eap_.SetEapSlotGetter(slot_getter_.GetWeakPtr());
+  EXPECT_CALL(slot_getter_,
+              GetPkcs11SlotIdWithRetries(pkcs11::Slot::kUser, _, _))
+      .WillOnce(WithArg<1>([&](base::OnceCallback<void(CK_SLOT_ID)> callback) {
+        pending_callback = std::move(callback);
+      }));
+  eap_.Load(&tls_store, kId);
+  ASSERT_FALSE(pending_callback.is_null());
+
+  // Reload from a PEAP profile without client certs before the async slot
+  // callback fires.
+  FakeStore peap_store;
+  peap_store.SetString(kId, EapCredentials::kStorageEapEap, kEapMethodPEAP);
+  eap_.Load(&peap_store, kId);
+
+  // Firing the stale callback must be a no-op.
+  std::move(pending_callback).Run(1);
+  EXPECT_EQ(kEapMethodPEAP, eap_.method());
+  EXPECT_TRUE(eap_.cert_id_.empty());
+  EXPECT_TRUE(eap_.key_id_.empty());
 }
 
 TEST_F(EapCredentialsTest, Load) {
@@ -721,12 +860,14 @@ TEST_F(EapCredentialsTest, Reset) {
   SetEap("foo");
   SetIdentity("foo");
   SetInnerEap("foo");
+  SetTLSVersionMax("1.1");
+  SetSubjectMatch("foo");
   SetKeyId("foo");
   SetPassword("foo");
   SetPin("foo");
   SetUseSystemCAs(false);
   SetUseProactiveKeyCaching(true);
-  SetUseLoginPassword(false);
+  SetUseLoginPassword(true);
   SetSubjectAlternativeNameMatch(std::vector<std::string>{"foo"});
   SetDomainSuffixMatch(std::vector<std::string>{"foo"});
   eap_.SetKeyManagement("foo", nullptr);

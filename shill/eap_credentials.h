@@ -172,10 +172,14 @@ class EapCredentials {
   friend class EapCredentialsTest;
   FRIEND_TEST(EapCredentialsTest, LoadAndSave);
   FRIEND_TEST(EapCredentialsTest, Load);
+  FRIEND_TEST(EapCredentialsTest, LoadResetsUnsetFields);
+  FRIEND_TEST(EapCredentialsTest, LoadPreservesSlotGetter);
+  FRIEND_TEST(EapCredentialsTest, LoadCancelsPendingSlotIdReplacement);
   FRIEND_TEST(EapCredentialsTest, Load_UserSlot);
   FRIEND_TEST(EapCredentialsTest, Load_SystemSlot);
   FRIEND_TEST(EapCredentialsTest, SaveAndLoad_Pkcs11Id);
   FRIEND_TEST(ServiceTest, LoadEap);
+  FRIEND_TEST(ServiceTest, LoadEapResetsUnsetFields);
   FRIEND_TEST(ServiceTest, SaveEap);
 
   static const char kStorageCredentialEapAnonymousIdentity[];
@@ -196,6 +200,15 @@ class EapCredentials {
   static const char kStorageEapUseProactiveKeyCaching[];
   static const char kStorageEapUseSystemCAs[];
   static const char kStorageEapUseLoginPassword[];
+
+  // Restores EAP properties to their initial state without clearing
+  // |key_management_| or |slot_getter_|, and cancels any pending PKCS#11 slot
+  // ID replacement callbacks.
+  void ResetProperties();
+
+  // Cancels any pending asynchronous PKCS#11 slot ID replacement callbacks
+  // scheduled by an earlier Load().
+  void CancelPendingSlotIdReplacement();
 
   // Replace the slot ID part of |cert_id_| and |key_id_| with slot ID value of
   // |slot_id|. Do nothing if |slot_id| is invalid. This method assumes that
