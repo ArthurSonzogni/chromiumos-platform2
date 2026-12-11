@@ -18,6 +18,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <limits>
 #include <memory>
 #include <string_view>
 #include <utility>
@@ -28,6 +29,7 @@
 #include <base/files/file_util.h>
 #include <base/logging.h>
 #include <base/memory/ptr_util.h>
+#include <base/numerics/checked_math.h>
 #include <base/stl_util.h>
 #include <base/strings/string_number_conversions.h>
 #include <base/strings/stringprintf.h>
@@ -35,6 +37,7 @@
 #include <vm_applications/apps.pb.h>
 #include <vm_concierge/concierge_service.pb.h>
 
+#include "vm_tools/concierge/byte_unit.h"
 #include "vm_tools/concierge/plugin_vm_config.h"
 #include "vm_tools/concierge/plugin_vm_helper.h"
 
@@ -46,6 +49,85 @@ constexpr uint32_t kZstdVmMetadataSkippableFrameMagic = 0x184D2A55;
 constexpr uint32_t kZstdSeekSkippableFrameMagic = 0x184D2A5E;
 constexpr uint32_t kZstdSeekFooterMagic = 0x8F92EAB1;
 constexpr char kVmMetadataMagic[] = "CROSVMEXPMETA";
+// ZSTD_FRAMEHEADERSIZE_MAX is gated behind ZSTD_STATIC_LINKING_ONLY in zstd.h.
+constexpr size_t kZstdFrameHeaderSizeMax = 18;
+// cap synchronous seek table reads on the main dbus thread (32 MiB covers
+// ~512 GiB of 128 KiB seekable frames).
+constexpr uint64_t kMaxSeekTableSize =
+    static_cast<uint64_t>(vm_tools::concierge::MiB(32));
+
+bool ReadExactAt(int fd, void* buf, size_t size, off_t offset) {
+  uint8_t* dst = static_cast<uint8_t*>(buf);
+  size_t remaining = size;
+  while (remaining > 0) {
+    ssize_t bytes_read = HANDLE_EINTR(pread(fd, dst, remaining, offset));
+    if (bytes_read <= 0) {
+      return false;
+    }
+    dst += bytes_read;
+    offset += bytes_read;
+    remaining -= static_cast<size_t>(bytes_read);
+  }
+  return true;
+}
+
+std::optional<uint64_t> ReadSeekTableUncompressedSize(int fd,
+                                                      off_t seek_table_start,
+                                                      uint32_t num_of_frames,
+                                                      bool has_checksum) {
+  using SeekTableEntry =
+      vm_tools::concierge::TerminaVmExportOperation::SeekTableEntry;
+  if (num_of_frames == 0 || seek_table_start < 0) {
+    return std::nullopt;
+  }
+
+  const size_t entry_size = has_checksum ? 12 : sizeof(SeekTableEntry);
+  constexpr uint32_t kMaxEntriesPerRead = 4096;
+  std::vector<uint8_t> buffer(
+      static_cast<size_t>(std::min(num_of_frames, kMaxEntriesPerRead)) *
+      entry_size);
+  base::CheckedNumeric<uint64_t> total_compressed_size = 0;
+  base::CheckedNumeric<uint64_t> total_decompressed_size = 0;
+
+  off_t offset = seek_table_start + 8;
+  uint32_t remaining = num_of_frames;
+  while (remaining > 0) {
+    uint32_t chunk_entries = std::min(remaining, kMaxEntriesPerRead);
+    size_t chunk_bytes = static_cast<size_t>(chunk_entries) * entry_size;
+    if (!ReadExactAt(fd, buffer.data(), chunk_bytes, offset)) {
+      return std::nullopt;
+    }
+
+    for (uint32_t i = 0; i < chunk_entries; ++i) {
+      SeekTableEntry entry;
+      memcpy(&entry, buffer.data() + static_cast<size_t>(i) * entry_size,
+             sizeof(entry));
+      if (entry.compressed_size == 0) {
+        return std::nullopt;
+      }
+      total_compressed_size += entry.compressed_size;
+      total_decompressed_size += entry.decompressed_size;
+    }
+
+    if (!total_compressed_size.IsValid() ||
+        !total_decompressed_size.IsValid() ||
+        total_compressed_size.ValueOrDie() >
+            static_cast<uint64_t>(seek_table_start)) {
+      return std::nullopt;
+    }
+
+    offset += static_cast<off_t>(chunk_bytes);
+    remaining -= chunk_entries;
+  }
+
+  if (total_compressed_size.ValueOrDie() !=
+          static_cast<uint64_t>(seek_table_start) ||
+      total_decompressed_size.ValueOrDie() == 0) {
+    return std::nullopt;
+  }
+
+  return total_decompressed_size.ValueOrDie();
+}
 
 struct __attribute__((packed)) SeekTableFooter {
   uint32_t num_of_frames;
@@ -86,8 +168,14 @@ int DiskImageOperation::GetProgress() const {
     if (source_size_ == 0) {
       return 0;  // We do not know any better.
     }
-
-    return processed_size_ * 100 / source_size_;
+    if (processed_size_ >= source_size_) {
+      return 99;
+    }
+    uint64_t progress =
+        (processed_size_ <= std::numeric_limits<uint64_t>::max() / 100)
+            ? (processed_size_ * 100) / source_size_
+            : processed_size_ / (source_size_ / 100);
+    return static_cast<int>(std::min<uint64_t>(progress, 99));
   }
 
   // Any other status indicates completed operation (successfully or not)
@@ -1005,7 +1093,7 @@ bool TerminaVmImportOperation::PrepareInput(apps::VmType* vm_type_out) {
   // Test if input file has a valid zstd header
   // only standard frame will pass the test, normally skippable frame is not
   // used as first frame.
-  size_t file_size = lseek(in_fd_.get(), 0, SEEK_END);
+  off_t file_size = lseek(in_fd_.get(), 0, SEEK_END);
   if (file_size < 4) {
     set_status(DISK_STATUS_BAD_IMAGE);
     set_failure_reason("input file too small to be valid");
@@ -1030,26 +1118,29 @@ bool TerminaVmImportOperation::PrepareInput(apps::VmType* vm_type_out) {
   }
 
   if (zstd_) {
-    // Reset file position to the beginning for upcoming reads.
-    lseek(in_fd_.get(), 0, SEEK_SET);
-    off_t file_size = lseek(in_fd_.get(), 0, SEEK_END);
-
+    bool has_seek_table_footer = false;
     // Using a do-while(false) loop for easy break-on-error.
     do {
-      if (file_size < sizeof(SeekTableFooter)) {
+      if (file_size < static_cast<off_t>(8 + sizeof(SeekTableFooter))) {
         LOG(ERROR) << "VM import: file too small for seek table footer.";
         break;
       }
 
       SeekTableFooter footer;
-      if (HANDLE_EINTR(pread(in_fd_.get(), &footer, sizeof(footer),
-                             file_size - sizeof(footer))) != sizeof(footer)) {
+      if (!ReadExactAt(in_fd_.get(), &footer, sizeof(footer),
+                       file_size - sizeof(footer))) {
         LOG(WARNING) << "VM import: could not read seek table footer.";
         break;
       }
 
       if (footer.magic != kZstdSeekFooterMagic) {
         LOG(WARNING) << "VM import: could not find seek table footer magic.";
+        break;
+      }
+      has_seek_table_footer = true;
+
+      if ((footer.seek_table_descriptor & 0x7C) != 0) {
+        LOG(WARNING) << "VM import: invalid seek table descriptor flags.";
         break;
       }
 
@@ -1062,13 +1153,45 @@ bool TerminaVmImportOperation::PrepareInput(apps::VmType* vm_type_out) {
           seek_table_size + sizeof(SeekTableFooter);
       uint64_t seek_table_frame_size = 8 + seek_table_frame_content_size;
 
-      if (file_size < seek_table_frame_size) {
+      if (seek_table_frame_content_size >
+          std::numeric_limits<uint32_t>::max()) {
+        LOG(ERROR) << "VM import: calculated seek table frame content size "
+                      "exceeds maximum.";
+        break;
+      }
+      if (static_cast<uint64_t>(file_size) < seek_table_frame_size) {
         LOG(ERROR) << "VM import: file size smaller than calculated seek table "
                       "frame size.";
         break;
       }
 
-      off_t search_start_pos = file_size - seek_table_frame_size;
+      off_t seek_table_start =
+          file_size - static_cast<off_t>(seek_table_frame_size);
+      uint32_t seek_header[2];
+      if (!ReadExactAt(in_fd_.get(), seek_header, sizeof(seek_header),
+                       seek_table_start)) {
+        LOG(WARNING) << "VM import: failed to read seek table frame header.";
+        break;
+      }
+      if (seek_header[0] != kZstdSeekSkippableFrameMagic ||
+          seek_header[1] !=
+              static_cast<uint32_t>(seek_table_frame_content_size)) {
+        LOG(WARNING) << "VM import: invalid seek table frame header.";
+        break;
+      }
+
+      if (seek_table_size > kMaxSeekTableSize) {
+        LOG(WARNING) << "VM import: seek table size (" << seek_table_size
+                     << " bytes) exceeds cap (" << kMaxSeekTableSize
+                     << " bytes), falling back to compressed progress.";
+      } else if (auto uncompressed_size = ReadSeekTableUncompressedSize(
+                     in_fd_.get(), seek_table_start, footer.num_of_frames,
+                     checksum_flag)) {
+        set_source_size(*uncompressed_size);
+        use_uncompressed_progress_ = true;
+      }
+
+      off_t search_start_pos = seek_table_start;
       // assume metadata frame is less than 4096 Bytes
       constexpr off_t kMaxMetadataSearchDist = 4096;
       off_t read_start_pos =
@@ -1173,8 +1296,26 @@ bool TerminaVmImportOperation::PrepareInput(apps::VmType* vm_type_out) {
         *vm_type_out = vm_type;
       }
     } while (false);
-    // Reset file position to the beginning for archive reader.
-    lseek(in_fd_.get(), 0, SEEK_SET);
+    if (!use_uncompressed_progress_ && !has_seek_table_footer) {
+      std::array<uint8_t, kZstdFrameHeaderSizeMax> frame_header;
+      size_t header_size = static_cast<size_t>(std::min<uint64_t>(
+          static_cast<uint64_t>(file_size), frame_header.size()));
+      if (ReadExactAt(in_fd_.get(), frame_header.data(), header_size, 0)) {
+        uint64_t content_size =
+            ZSTD_getFrameContentSize(frame_header.data(), header_size);
+        if (content_size != ZSTD_CONTENTSIZE_UNKNOWN &&
+            content_size != ZSTD_CONTENTSIZE_ERROR && content_size > 0 &&
+            (content_size >= ZSTD_MAX_INPUT_SIZE ||
+             static_cast<uint64_t>(file_size) <=
+                 ZSTD_compressBound(static_cast<size_t>(content_size)))) {
+          set_source_size(content_size);
+          use_uncompressed_progress_ = true;
+        }
+      }
+    }
+  }
+  if (!use_uncompressed_progress_ && source_size() == 0) {
+    set_source_size(static_cast<uint64_t>(file_size));
   }
 
   in_ = ArchiveReader(archive_read_new());
@@ -1346,6 +1487,12 @@ bool TerminaVmImportOperation::ExecuteIo(uint64_t io_limit) {
         break;
       }
 
+      if (!zstd_ && archive_entry_size_is_set(entry) &&
+          archive_entry_size(entry) > 0) {
+        set_source_size(static_cast<uint64_t>(archive_entry_size(entry)));
+        use_uncompressed_progress_ = true;
+      }
+
       // zstd filter in libarchive does not have `read_header`
       // and its entry size is thus unset
       if (zstd_ && !archive_entry_size_is_set(entry)) {
@@ -1356,9 +1503,18 @@ bool TerminaVmImportOperation::ExecuteIo(uint64_t io_limit) {
     }
 
     if (copying_data_) {
-      uint64_t bytes_read = CopyEntry(io_limit);
-      io_limit -= std::min(bytes_read, io_limit);
-      AccumulateProcessedSize(bytes_read);
+      uint64_t bytes_copied = CopyEntry(io_limit);
+      io_limit -= std::min(bytes_copied, io_limit);
+      if (status() == DISK_STATUS_IN_PROGRESS) {
+        if (use_uncompressed_progress_) {
+          AccumulateProcessedSize(bytes_copied);
+        } else {
+          la_int64_t compressed_bytes = archive_filter_bytes(in_.get(), -1);
+          if (compressed_bytes > 0) {
+            set_processed_size(static_cast<uint64_t>(compressed_bytes));
+          }
+        }
+      }
     }
 
     if (!copying_data_) {
@@ -1379,8 +1535,7 @@ bool TerminaVmImportOperation::ExecuteIo(uint64_t io_limit) {
 // archive_write_data_block() API that handles sparse files, whereas generic
 // writer does not, so we have to use separate implementations.
 uint64_t TerminaVmImportOperation::CopyEntry(uint64_t io_limit) {
-  uint64_t bytes_read_begin = archive_filter_bytes(in_.get(), -1);
-  uint64_t bytes_read = 0;
+  uint64_t bytes_copied = 0;
 
   do {
     const void* buff;
@@ -1397,15 +1552,15 @@ uint64_t TerminaVmImportOperation::CopyEntry(uint64_t io_limit) {
       break;
     }
 
-    bytes_read = archive_filter_bytes(in_.get(), -1) - bytes_read_begin;
-
     ret = archive_write_data_block(out_.get(), buff, size, offset);
     if (ret != ARCHIVE_OK) {
       MarkFailed("failed to write data block", out_.get());
       break;
     }
-  } while (bytes_read < io_limit);
-  return bytes_read;
+
+    bytes_copied += size;
+  } while (bytes_copied < io_limit);
+  return bytes_copied;
 }
 
 void TerminaVmImportOperation::Finalize() {
@@ -1423,26 +1578,32 @@ void TerminaVmImportOperation::Finalize() {
   // Free the output archive structures.
   out_.reset();
 
-  // Move the disk image file to the top level where it belongs and remove the
-  // temp directory.
   auto temp_disk_image_path =
       output_dir_.GetPath().Append(dest_image_path_.BaseName());
+
+  // set vm type on the temp image before replacing the destination so a
+  // failure cleans up output_dir_ without touching dest_image_path_.
+  {
+    base::ScopedFD fd(HANDLE_EINTR(open(temp_disk_image_path.value().c_str(),
+                                        O_WRONLY | O_CLOEXEC | O_NOFOLLOW)));
+    if (!fd.is_valid()) {
+      MarkFailed("Unable to open temp image to write vm type", nullptr);
+      return;
+    }
+    if (!SetDiskImageVmType(fd, dest_vm_type_)) {
+      MarkFailed("Unable to set destination vm type", nullptr);
+      return;
+    }
+  }
+
+  // Move the disk image file to the top level where it belongs and remove the
+  // temp directory.
   base::File::Error err;
   if (!base::ReplaceFile(temp_disk_image_path, dest_image_path_, &err)) {
     LOG(ERROR) << "Unable to rename imported disk image: " << err;
     MarkFailed("Unable to rename imported disk image", nullptr);
     return;
   }
-
-  // Set destination disk vm type
-  int fd = HANDLE_EINTR(open(dest_image_path_.value().c_str(), O_WRONLY));
-  if (fd < 0) {
-    MarkFailed("Unable to open destination file to write vm type", nullptr);
-  }
-  if (!SetDiskImageVmType(base::ScopedFD(fd), dest_vm_type_)) {
-    MarkFailed("Unable to set destination vm type", nullptr);
-  }
-  close(fd);
 
   if (!output_dir_.Delete()) {
     LOG(ERROR) << "Failed to delete temporary import directory";

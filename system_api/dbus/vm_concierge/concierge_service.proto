@@ -1045,7 +1045,8 @@ message ImportDiskImageRequest {
   StorageLocation storage_location = 3;
 
   // Size of the source image (corresponding to the passed FD).
-  // Used to calculate progress of the import operation.
+  // Used as a fallback to calculate progress of the import operation when
+  // the uncompressed disk image size cannot be determined from the image.
   uint64 source_size = 4;
 
   // Identify the vm type to write to the disk image.

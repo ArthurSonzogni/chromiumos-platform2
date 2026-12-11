@@ -51,6 +51,7 @@ class DiskImageOperation {
   DiskImageStatus status() const { return status_; }
   const std::string& failure_reason() const { return failure_reason_; }
   int64_t processed_size() const { return processed_size_; }
+  uint64_t source_size() const { return source_size_; }
 
  protected:
   explicit DiskImageOperation(const VmId vm_id);
@@ -64,6 +65,9 @@ class DiskImageOperation {
   virtual void Finalize() = 0;
 
   void AccumulateProcessedSize(uint64_t size) { processed_size_ += size; }
+  void set_processed_size(uint64_t processed_size) {
+    processed_size_ = processed_size;
+  }
 
   void set_status(DiskImageStatus status) { status_ = status; }
   void set_failure_reason(const std::string& reason) {
@@ -309,7 +313,8 @@ class TerminaVmImportOperation : public DiskImageOperation {
       base::ScopedFD in_fd,
       const base::FilePath disk_path,
       uint64_t source_size,
-      const VmId vm_id, vm_tools::apps::VmType request_vm_type);
+      const VmId vm_id,
+      vm_tools::apps::VmType request_vm_type);
 
   ~TerminaVmImportOperation() override;
 
@@ -330,8 +335,8 @@ class TerminaVmImportOperation : public DiskImageOperation {
 
   void MarkFailed(const char* msg, struct archive* a);
 
-  // Copies up to |io_limit| bytes of one archive entry of the image.
-  // Returns number of bytes read.
+  // Copies up to |io_limit| uncompressed bytes of one archive entry of the
+  // image. Returns the number of uncompressed bytes copied.
   uint64_t CopyEntry(uint64_t io_limit);
 
   // Path to the directory that will contain the imported image.
@@ -356,6 +361,10 @@ class TerminaVmImportOperation : public DiskImageOperation {
 
   // If the imported VM is zstd type
   bool zstd_ = false;
+
+  // True when source_size_ and processed_size_ track uncompressed disk bytes;
+  // false when falling back to compressed file size.
+  bool use_uncompressed_progress_ = false;
 
   // Vm type of the image this op writes
   vm_tools::apps::VmType dest_vm_type_;
