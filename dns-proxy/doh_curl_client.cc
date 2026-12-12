@@ -260,9 +260,28 @@ std::unique_ptr<DoHCurlClient::State> DoHCurlClient::InitCurl(
   curl_easy_setopt(curl, CURLOPT_DNS_SERVERS,
                    base::JoinString(name_servers, ",").c_str());
 
-  // Set CURL network interface to bind to.
+  // Bind both the HTTP/TLS connection socket (CURLOPT_INTERFACE) and c-ares's
+  // DNS bootstrap socket (CURLOPT_DNS_INTERFACE) to |ifname|. Without
+  // CURLOPT_DNS_INTERFACE, libcurl never calls ares_set_local_dev() on the
+  // c-ares socket, so the kernel rejects connect() to IPv6 link-local DNS
+  // servers (fe80::/10) with sin6_scope_id == 0 on an unbound socket with
+  // EINVAL.
   if (!ifname.empty()) {
-    curl_easy_setopt(curl, CURLOPT_INTERFACE, ifname.data());
+    std::string ifname_str(ifname);
+    if (CURLcode rc =
+            curl_easy_setopt(curl, CURLOPT_INTERFACE, ifname_str.c_str());
+        rc != CURLE_OK) {
+      LOG(ERROR) << "Failed to set CURLOPT_INTERFACE to " << ifname_str << ": "
+                 << curl_easy_strerror(rc);
+      return nullptr;
+    }
+    if (CURLcode rc =
+            curl_easy_setopt(curl, CURLOPT_DNS_INTERFACE, ifname_str.c_str());
+        rc != CURLE_OK) {
+      LOG(ERROR) << "Failed to set CURLOPT_DNS_INTERFACE to " << ifname_str
+                 << ": " << curl_easy_strerror(rc);
+      return nullptr;
+    }
   }
 
   // Set the HTTP header to the needed DoH header. The stored value needs to

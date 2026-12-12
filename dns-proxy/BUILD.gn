@@ -152,6 +152,7 @@ if (use.test) {
     sources = [
       "controller_test.cc",
       "dns_util_test.cc",
+      "doh_curl_client_test.cc",
       "mock_resolv_conf.cc",
       "proxy_test.cc",
       "resolv_conf_test.cc",
