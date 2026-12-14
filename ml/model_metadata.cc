@@ -31,6 +31,16 @@ std::map<BuiltinModelId, BuiltinModelMetadata> GetBuiltinModelMetadata() {
           },
       },
       {
+          BuiltinModelId::SMART_DIM_20210201,
+          {
+              BuiltinModelId::SMART_DIM_20210201,
+              "mlservice-model-smart_dim-20210201-downloadable.tflite",
+              {{"input", 0}},
+              {{"output", 20}},
+              "SmartDimModel",
+          },
+      },
+      {
           BuiltinModelId::ADAPTIVE_CHARGING_20230314,
           {
               BuiltinModelId::ADAPTIVE_CHARGING_20230314,

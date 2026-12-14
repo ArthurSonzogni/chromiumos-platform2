@@ -1082,6 +1082,46 @@ TEST(BuiltinModelInferenceTest, SmartDim20190521) {
   ASSERT_TRUE(infer_callback_done);
 }
 
+// Tests that the built-in Smart Dim (20210201) model loads via BuiltinModelId
+// and produces the expected inference score.
+TEST(BuiltinModelInferenceTest, SmartDim20210201) {
+  // Set the mlservice to single process mode for testing here.
+  Process::GetInstance()->SetTypeForTesting(
+      Process::Type::kSingleProcessForTest);
+
+  mojo::Remote<MachineLearningService> ml_service;
+  const MachineLearningServiceImplForTesting ml_service_impl(
+      ml_service.BindNewPipeAndPassReceiver());
+
+  // Load model and create graph executor.
+  mojo::Remote<Model> model;
+  ASSERT_TRUE(LoadBuiltinModelForTesting(
+      ml_service, BuiltinModelId::SMART_DIM_20210201, &model));
+  ASSERT_TRUE(model.is_bound());
+
+  mojo::Remote<GraphExecutor> graph_executor;
+  ASSERT_TRUE(CreateGraphExecutorForTesting(model, &graph_executor));
+  ASSERT_TRUE(graph_executor.is_bound());
+
+  // Construct input.
+  base::flat_map<std::string, TensorPtr> inputs;
+  inputs.emplace(
+      "input", NewTensor<double>(
+                   {1, std::size(kSmartDim20210201TestInput)},
+                   std::vector<double>(std::begin(kSmartDim20210201TestInput),
+                                       std::end(kSmartDim20210201TestInput))));
+  std::vector<std::string> outputs({"output"});
+  std::vector<int64_t> expected_shape{1L, 1L};
+
+  // Perform inference.
+  bool infer_callback_done = false;
+  graph_executor->Execute(std::move(inputs), std::move(outputs),
+                          base::BindOnce(&CheckOutputTensor, expected_shape,
+                                         0.76872265, &infer_callback_done));
+  base::RunLoop().RunUntilIdle();
+  ASSERT_TRUE(infer_callback_done);
+}
+
 // Tests that the Smart Dim (20200206) model file loads correctly and
 // produces the expected inference result.
 TEST(DownloadableModelInferenceTest, SmartDim20200206) {

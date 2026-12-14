@@ -2,7 +2,7 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-// Next MinVersion: 6
+// Next MinVersion: 7
 
 // Datatypes and interfaces of models for the Machine Learning API.
 
@@ -15,7 +15,6 @@
 // clients (Chromium, other downstream repos) later.
 // Use //chromeos/services/machine_learning/public/mojom/roll_mojoms.sh to help
 // replicate Chrome OS-side changes over to Chromium.
-
 module chromeos.machine_learning.mojom;
 
 // NOTE: The base directory for 'import' statements is expected to differ
@@ -47,11 +46,13 @@ enum BuiltinModelId {
   // The Poncho Palm Rejection ML test model.
   [MinVersion=2] UNSUPPORTED_PONCHO_PALM_REJECTION_20230213 = 8,
   // The Adaptive Charging (20230314) ML model.
-  [MinVersion=3] ADAPTIVE_CHARGING_20230314= 9,
+  [MinVersion=3] ADAPTIVE_CHARGING_20230314 = 9,
   // The Poncho Palm Rejection ML model v0.
   [MinVersion=4] PONCHO_PALM_REJECTION_20230907 = 10,
   // Poncho Geralt first test model
   [MinVersion=5] PONCHO_PALM_REJECTION_20240313 = 11,
+  // The Smart Dim (20210201) ML model.
+  [MinVersion=6] SMART_DIM_20210201 = 12,
 };
 
 // Graphics API to use with the GPU delegate.
@@ -74,10 +75,12 @@ struct GraphExecutorOptions {
   bool use_nnapi = false;
 
   // Use GPU delegate.
-  [MinVersion=1] bool use_gpu = false;
+  [MinVersion=1]
+  bool use_gpu = false;
 
   // Graphics API to use with GPU delegate.
-  [MinVersion=2] GpuDelegateApi gpu_delegate_api = OPENGL;
+  [MinVersion=2]
+  GpuDelegateApi gpu_delegate_api = OPENGL;
 };
 
 // These values are persisted to logs. Entries should not be renumbered and
@@ -130,8 +133,8 @@ struct FlatBufferModelSpec {
 // Next ordinal: 2
 interface Model {
   // Deprecated messages:
-  REMOVED_0@0(pending_receiver<GraphExecutor> receiver) =>
-      (CreateGraphExecutorResult result);
+  REMOVED_0@0(pending_receiver<GraphExecutor> receiver)
+      => (CreateGraphExecutorResult result);
 
   // Creates a new GraphExecutor with the specified `options` and binds it to
   // `receiver`. The GraphExecutor can be used to repeatedly evaluate this
@@ -139,7 +142,7 @@ interface Model {
   // * A Model can have more than one GraphExecutor.
   // * Releasing this GraphExecutor frees the associated memory (but
   //   doesn't free the Model unless its pipe is also closed).
-  CreateGraphExecutor@1(GraphExecutorOptions options,
-                        pending_receiver<GraphExecutor> receiver) =>
-      (CreateGraphExecutorResult result);
+  CreateGraphExecutor@1(
+      GraphExecutorOptions options, pending_receiver<GraphExecutor> receiver)
+      => (CreateGraphExecutorResult result);
 };
