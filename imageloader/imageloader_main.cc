@@ -41,7 +41,9 @@ constexpr uint8_t kProdPublicKey[] = {
     0x65, 0xe5, 0x71, 0xbc, 0x8d, 0x72, 0x02};
 
 // The path where the components are stored on the device.
+// LINT.IfChange(components_path)
 constexpr char kComponentsPath[] = "/var/lib/imageloader";
+// LINT.ThenChange(//imageloader/init/widevine-cdm.conf:widevine_cdm_dir)
 // The location of the container public key.
 constexpr char kContainerPublicKeyPath[] =
     "/usr/share/misc/oci-container-key-pub.der";
