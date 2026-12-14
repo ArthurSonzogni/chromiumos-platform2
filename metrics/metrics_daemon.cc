@@ -1102,8 +1102,6 @@ bool MetricsDaemon::ProcessMeminfo(const string& meminfo_raw) {
       {"Buffers", "Buffers"},
       {"Cached", "Cached"},
       // { "SwapCached", "SwapCached" },
-      {"Active", "Active"},
-      {"Inactive", "Inactive"},
       {"ActiveAnon", "Active(anon)", kMeminfoOp_Anon},
       {"InactiveAnon", "Inactive(anon)", kMeminfoOp_Anon},
       {"ActiveFile", "Active(file)", kMeminfoOp_File},
@@ -1114,8 +1112,6 @@ bool MetricsDaemon::ProcessMeminfo(const string& meminfo_raw) {
       {"SwapFree", "SwapFree", kMeminfoOp_SwapFree},
       // { "Dirty", "Dirty" },
       // { "Writeback", "Writeback" },
-      {"AnonPages", "AnonPages"},
-      {"Mapped", "Mapped"},
       {"Shmem", "Shmem", kMeminfoOp_HistLog},
       {"Slab", "Slab", kMeminfoOp_HistLog},
       // { "SReclaimable", "SReclaimable" },
@@ -1142,12 +1138,8 @@ bool MetricsDaemon::ProcessMeminfo(const string& meminfo_raw) {
   for (unsigned int i = 1; i < fields.size(); i++) {
     string metrics_name =
         base::StringPrintf("Platform.Meminfo%s", fields[i].name);
-    int percent;
     switch (fields[i].op) {
-      case kMeminfoOp_HistPercent:
-        // report value as percent of total memory
-        percent = fields[i].value * 100 / total_memory;
-        SendLinearSample(metrics_name, percent, 100, 101);
+      case kMeminfoOp_None:
         break;
       case kMeminfoOp_HistLog:
         // report value in kbytes, log scale, 256GiB max
@@ -1174,11 +1166,8 @@ bool MetricsDaemon::ProcessMeminfo(const string& meminfo_raw) {
   }
   int swap_used = swap_total - swap_free;
   if (swap_total > 0) {
-    int swap_used_percent = swap_used * 100 / swap_total;
     SendSample("Platform.MeminfoSwapUsed", swap_used, 1, 256 * 1024 * 1024,
                100);
-    SendLinearSample("Platform.MeminfoSwapUsedPercent", swap_used_percent, 100,
-                     101);
   }
   process_data_total += swap_used;
   mem_used_derived = total_memory - mem_free_derived;

@@ -343,17 +343,12 @@ TEST_F(MetricsDaemonTest, ProcessMeminfo) {
       "VmallocChunk:     103824 kB\nDirectMap4k:        9636 kB\n"
       "DirectMap2M:     1955840 kB\n";
 
-  // All enum calls must report percents.
-  EXPECT_CALL(metrics_lib_, SendEnumToUMA(_, _, 100)).Times(AtLeast(1));
-  // Check that MemFree is correctly computed at 25%.
-  EXPECT_CALL(metrics_lib_, SendEnumToUMA("Platform.MeminfoMemFree", 25, 100))
-      .Times(AtLeast(1));
+  // Expired percentage histograms should not be reported.
+  EXPECT_CALL(metrics_lib_, SendEnumToUMA(_, _, _)).Times(0);
   // Check that we call SendToUma at least once (log histogram).
   EXPECT_CALL(metrics_lib_, SendToUMA(_, _, _, _, _)).Times(AtLeast(1));
   // Make sure we don't report fields not in the list.
   EXPECT_CALL(metrics_lib_, SendToUMA("Platform.MeminfoMlocked", _, _, _, _))
-      .Times(0);
-  EXPECT_CALL(metrics_lib_, SendEnumToUMA("Platform.MeminfoMlocked", _, _))
       .Times(0);
   // Check that the total memory is reported.
   EXPECT_CALL(metrics_lib_,

@@ -107,12 +107,9 @@ class MetricsDaemon : public brillo::DBusDaemon {
     int seconds_;
   };
 
-  // Type of scale to use for meminfo histograms.  For most of them we use
-  // percent of total RAM, but for some we use absolute numbers, usually in
-  // megabytes, on a log scale from 0 to 4000, and 0 to 8000 for compressed
-  // swap (since it can be larger than total RAM).
+  // Action to perform for each /proc/meminfo field.
   enum MeminfoOp {
-    kMeminfoOp_HistPercent = 0,
+    kMeminfoOp_None = 0,  // Default when omitted; emits no direct histogram.
     kMeminfoOp_HistLog,
     kMeminfoOp_SwapTotal,
     kMeminfoOp_SwapFree,
