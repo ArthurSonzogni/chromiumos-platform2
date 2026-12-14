@@ -12,10 +12,8 @@ namespace imageloader {
 class GlobalContext {
  public:
   GlobalContext() = default;
-  // Since an object of this class is a global static variable, this destructor
-  // needs to stay non-trivial. This means no keeping objects with non-trivial
-  // dtors around in this class.
-  virtual ~GlobalContext() = default;
+  // Clears the current global pointer if this instance is active.
+  virtual ~GlobalContext();
 
   GlobalContext(const GlobalContext&) = delete;
   GlobalContext& operator=(const GlobalContext&) = delete;

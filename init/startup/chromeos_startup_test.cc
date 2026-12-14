@@ -1378,6 +1378,23 @@ TEST_F(DaemonStoreTest, NonEmptyEtc) {
   EXPECT_FALSE(platform_->FileExists(run_ds_exclude));
 }
 
+// Verify CreateImageloaderMount delegates to
+// imageloader::InitMountBaseUnderRoot and mounts /run/imageloader as a shared
+// tmpfs. Detailed failure-path tests live in imageloader/mount_util_test.cc.
+TEST_F(DaemonStoreTest, CreateImageloaderMount) {
+  const base::FilePath imageloader_dir = base_dir_.Append("run/imageloader");
+  EXPECT_CALL(*platform_,
+              Mount(base::FilePath("imageloader"), imageloader_dir, "tmpfs",
+                    startup::kCommonMountFlags, "mode=0755"))
+      .WillOnce(Return(true));
+  EXPECT_CALL(*platform_,
+              Mount(base::FilePath(), imageloader_dir, "", MS_SHARED, ""))
+      .WillOnce(Return(true));
+
+  startup_->CreateImageloaderMount();
+  EXPECT_TRUE(platform_->DirectoryExists(imageloader_dir));
+}
+
 class RemoveVarEmptyTest : public ::testing::Test {
  protected:
   void SetUp() override {

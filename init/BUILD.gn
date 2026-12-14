@@ -85,6 +85,7 @@ pkg_config("target_defaults") {
     "libcrypto",
     "libdlcservice-utils",
     "libimageloader-manifest",
+    "libimageloader-mount",
     "libmetrics",
     "libsegmentation",
     "libselinux",

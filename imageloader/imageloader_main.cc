@@ -6,7 +6,6 @@
 
 #include <iostream>
 #include <memory>
-#include <sys/mount.h>
 
 #include <base/check.h>
 #include <base/check_op.h>
@@ -19,6 +18,7 @@
 #include <brillo/userdb_utils.h>
 #include <chromeos/constants/imageloader.h>
 #include <imageloader/proto_bindings/imageloader.pb.h>
+#include <libstorage/platform/platform.h>
 
 #include "imageloader/component.h"
 #include "imageloader/global_context.h"
@@ -26,6 +26,7 @@
 #include "imageloader/helper_process_receiver.h"
 #include "imageloader/imageloader.h"
 #include "imageloader/imageloader_impl.h"
+#include "imageloader/mount_util.h"
 
 namespace {
 
@@ -60,29 +61,6 @@ bool LoadKeyFromFile(const std::string& file, std::vector<uint8_t>* key_out) {
   key_out->clear();
   key_out->insert(key_out->begin(), key_data.begin(), key_data.end());
 
-  return true;
-}
-
-bool Init(const std::string& loadedMountsBase) {
-  const char* path = loadedMountsBase.c_str();
-  if (!base::PathExists(base::FilePath(path))) {
-    // Create a folder for loadedMountsBase.
-    if (mkdir(path, imageloader::kComponentDirPerms) != 0) {
-      PLOG(ERROR) << "Mkdir failed: " << path;
-      return false;
-    }
-    // Mount a tmpfs at loadedMountsBase.
-    if (mount("imageloader", path, "tmpfs", MS_NODEV | MS_NOSUID | MS_NOEXEC,
-              "mode=0755") < 0) {
-      PLOG(ERROR) << "Mount tmpfs failed: " << path;
-      return false;
-    }
-    // Mark the mount point as shared.
-    if (mount(nullptr, path, nullptr, MS_SHARED, "") < 0) {
-      PLOG(ERROR) << "Mount shared failed: " << path;
-      return false;
-    }
-  }
   return true;
 }
 
@@ -170,7 +148,9 @@ int main(int argc, char** argv) {
   }
 
   // Executes the setup process.
-  if (!Init(FLAGS_loaded_mounts_base)) {
+  libstorage::Platform platform;
+  if (!imageloader::InitMountBase(&platform,
+                                  base::FilePath(FLAGS_loaded_mounts_base))) {
     return 1;
   }
 

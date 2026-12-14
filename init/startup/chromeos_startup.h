@@ -92,6 +92,7 @@ class ChromeosStartup {
 
   void TmpfilesConfiguration(const std::vector<std::string>& dirs);
   void CreateDaemonStore();
+  void CreateImageloaderMount();
   void RemoveVarEmpty();
   void CheckVarLog();
   void RestoreContextsForVar(

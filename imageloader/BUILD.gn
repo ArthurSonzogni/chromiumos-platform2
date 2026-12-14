@@ -14,6 +14,8 @@ group("all") {
     ":install_init",
     ":install_pkgconfig",
     ":install_seccomp_policy",
+    ":libimageloader-mount",
+    ":libimageloader-mount_pc",
     ":libimageloader_static",
     ":protos",
   ]
@@ -76,13 +78,39 @@ shared_library("libimageloader-manifest") {
   install_path = "lib"
 }
 
+pkg_config("libimageloader_mount_config") {
+  pkg_deps = [
+    "libbrillo",
+    "libchrome",
+    "libstorage_platform",
+    "system_api",
+  ]
+}
+
+shared_library("libimageloader-mount") {
+  sources = [ "mount_util.cc" ]
+  configs += [ ":libimageloader_mount_config" ]
+  install_path = "lib"
+}
+
+generate_pkg_config("libimageloader-mount_pc") {
+  name = "libimageloader-mount"
+  description = "imageloader mount utility library"
+  version = "1.0"
+  libs = [ "-limageloader-mount" ]
+  install = true
+}
+
 install_config("install_pkgconfig") {
   sources = [ "libimageloader-manifest.pc" ]
   install_path = "${libdir}/pkgconfig"
 }
 
 install_config("install_header") {
-  sources = [ "manifest.h" ]
+  sources = [
+    "manifest.h",
+    "mount_util.h",
+  ]
   install_path = "/usr/include/libimageloader"
 }
 
@@ -107,7 +135,10 @@ static_library("libimageloader_static") {
 }
 
 pkg_config("imageloader_config") {
-  pkg_deps = [ "libbrillo" ]
+  pkg_deps = [
+    "libbrillo",
+    "libstorage_platform",
+  ]
 }
 
 executable("imageloader") {
@@ -119,6 +150,7 @@ executable("imageloader") {
   install_path = "sbin"
   deps = [
     ":imageloader-adaptors",
+    ":libimageloader-mount",
     ":libimageloader_static",
   ]
 }
@@ -165,6 +197,8 @@ if (use.test) {
     pkg_deps = [
       "libbrillo",
       "libcrypto",
+      "libstorage_fake_platform",
+      "libstorage_platform",
     ]
   }
 
@@ -173,9 +207,11 @@ if (use.test) {
       "component_test.cc",
       "dlc_test.cc",
       "global_context.cc",
+      "global_context_test.cc",
       "imageloader.cc",
       "imageloader_test.cc",
       "manifest_test.cc",
+      "mount_util_test.cc",
       "test_utilities.cc",
       "verity_mounter_test.cc",
     ]
@@ -186,6 +222,7 @@ if (use.test) {
     ]
     run_test = true
     deps = [
+      ":libimageloader-mount",
       ":libimageloader_static",
       "//common-mk/testrunner:testrunner",
     ]

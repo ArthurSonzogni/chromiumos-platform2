@@ -35,6 +35,7 @@
 #include <brillo/userdb_utils.h>
 #include <libcrossystem/crossystem.h>
 #include <libhwsec-foundation/tlcl_wrapper/tlcl_wrapper.h>
+#include <libimageloader/mount_util.h>
 #include <libsegmentation/feature_management.h>
 #include <libstorage/platform/platform.h>
 #include <openssl/sha.h>
@@ -795,6 +796,13 @@ void ChromeosStartup::CreateDaemonStore(base::FilePath run_ds,
   }
 }
 
+// Create and mount /run/imageloader as a shared tmpfs so services that
+// bind-mount it (e.g. ml-service, cupsd) can start before imageloader-init
+// and still observe subsequent component and DLC mounts.
+void ChromeosStartup::CreateImageloaderMount() {
+  imageloader::InitMountBaseUnderRoot(platform_, root_);
+}
+
 // Remove /var/empty if it exists. Use /mnt/empty instead.
 void ChromeosStartup::RemoveVarEmpty() {
   base::FilePath var_empty = root_.Append(kVar).Append(kEmpty);
@@ -1213,6 +1221,7 @@ int ChromeosStartup::Run() {
   mount_helper_->BindMountOrFail(root_run_lock, var.Append(kLock));
 
   CreateDaemonStore();
+  CreateImageloaderMount();
 
   RemoveVarEmpty();
 

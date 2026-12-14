@@ -15,6 +15,12 @@ namespace imageloader {
 // static
 GlobalContext* GlobalContext::g_ctx_ = nullptr;
 
+GlobalContext::~GlobalContext() {
+  if (g_ctx_ == this) {
+    g_ctx_ = nullptr;
+  }
+}
+
 // static
 GlobalContext* GlobalContext::Current() {
   CHECK(g_ctx_ != nullptr) << "The GlobalContext has not been set yet!";
