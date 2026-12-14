@@ -9,9 +9,12 @@
 #include <memory>
 #include <string>
 #include <utility>
+#include <vector>
 
 #include <base/files/file_path.h>
 #include <base/functional/callback.h>
+#include <base/synchronization/lock.h>
+#include <base/thread_annotations.h>
 #include <brillo/storage_balloon.h>
 #include <dbus/bus.h>
 #include <dbus/object_proxy.h>
@@ -145,6 +148,19 @@ class ServiceImpl final : public vm_tools::Maitred::Service {
                          const vm_tools::SetUpUserRequest* request,
                          vm_tools::SetUpUserResponse* response) override;
 
+  grpc::Status MountBackup(grpc::ServerContext* ctx,
+                           const vm_tools::MountBackupRequest* request,
+                           vm_tools::MountBackupResponse* response) override;
+
+  grpc::Status UnmountBackup(
+      grpc::ServerContext* ctx,
+      const vm_tools::UnmountBackupRequest* request,
+      vm_tools::UnmountBackupResponse* response) override;
+
+  static bool IsValidBackupTargetPath(const std::string& target);
+  static std::vector<std::string> DiscoverLxdContainerRootfsNames(
+      const base::FilePath& raw_mount);
+
  private:
   FRIEND_TEST(ServiceTest, ConfigureContainerGuest_BaguetteCrashReporterCheck);
 
@@ -197,6 +213,16 @@ class ServiceImpl final : public vm_tools::Maitred::Service {
   std::unique_ptr<brillo::StorageBalloon> balloon_;
   // Lock to serialize balloon update operation.
   base::Lock balloon_update_lock_;
+
+  struct BackupMountState {
+    bool mounted = false;
+    base::FilePath target;
+    base::FilePath staging_9p;
+    base::FilePath staging_raw;
+    std::vector<base::FilePath> bind_mounts;
+  };
+  base::Lock backup_mount_lock_;
+  BackupMountState backup_mount_state_ GUARDED_BY(backup_mount_lock_);
 };
 
 }  // namespace maitred

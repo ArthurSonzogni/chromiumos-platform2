@@ -422,4 +422,37 @@ service Maitred {
 
   // Set up a new user, creating it if it doesn't exist.
   rpc SetUpUser(SetUpUserRequest) returns (SetUpUserResponse);
+
+  // Mount a read-only backup 9P virtual disk via loop + btrfs and bind-mount
+  // container rootfs(es) under |target|.
+  rpc MountBackup(MountBackupRequest) returns (MountBackupResponse);
+
+  // Unmount the currently mounted backup from |target|.
+  rpc UnmountBackup(UnmountBackupRequest) returns (UnmountBackupResponse);
+}
+
+message MountBackupRequest {
+  // Host vsock port serving the read-only backup 9P virtual disk.
+  uint32 port = 1;
+  // Guest target mount directory (e.g. "/mnt/backup").
+  string target = 2;
+}
+
+message MountBackupResponse {
+  // Paths mounted read-only for the guest user.
+  repeated string mount_paths = 1;
+  // Non-empty reason on failure.
+  string failure_reason = 2;
+  // errno from a failed syscall, or 0.
+  int32 error = 3;
+}
+
+message UnmountBackupRequest {
+  // Guest target mount directory (e.g. "/mnt/backup").
+  string target = 1;
+}
+
+message UnmountBackupResponse {
+  string failure_reason = 1;
+  int32 error = 2;
 }

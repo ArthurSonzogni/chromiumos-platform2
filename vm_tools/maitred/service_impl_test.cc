@@ -333,5 +333,41 @@ TEST_F(ServiceTest, ConfigureContainerGuest_BaguetteCrashReporterCheck) {
   EXPECT_EQ(written_token, "test-token");
 }
 
+TEST_F(ServiceTest, BackupTargetPathValidation) {
+  EXPECT_TRUE(ServiceImpl::IsValidBackupTargetPath("/mnt/backup"));
+  EXPECT_FALSE(ServiceImpl::IsValidBackupTargetPath(""));
+  EXPECT_FALSE(ServiceImpl::IsValidBackupTargetPath("/etc"));
+  EXPECT_FALSE(ServiceImpl::IsValidBackupTargetPath("/mnt/backup/../etc"));
+  EXPECT_FALSE(ServiceImpl::IsValidBackupTargetPath("/mnt/backup/extra"));
+}
+
+TEST_F(ServiceTest, DiscoverLxdContainerRootfsNames) {
+  base::ScopedTempDir temp_dir;
+  ASSERT_TRUE(temp_dir.CreateUniqueTempDir());
+  const base::FilePath raw_mount = temp_dir.GetPath();
+
+  // No lxd directory -> empty (non-LXD image fallback).
+  EXPECT_TRUE(ServiceImpl::DiscoverLxdContainerRootfsNames(raw_mount).empty());
+
+  const base::FilePath containers =
+      raw_mount.Append("lxd/storage-pools/default/containers");
+  ASSERT_TRUE(base::CreateDirectory(containers.Append("penguin/rootfs")));
+  ASSERT_TRUE(base::CreateDirectory(containers.Append("dev/rootfs")));
+  // Container directory without a rootfs directory is skipped.
+  ASSERT_TRUE(base::CreateDirectory(containers.Append("broken")));
+  // Symlinked container directory must not be followed.
+  ASSERT_TRUE(base::CreateSymbolicLink(containers.Append("penguin"),
+                                       containers.Append("symlinked")));
+  // Container whose rootfs is a symlink must not be followed.
+  ASSERT_TRUE(base::CreateDirectory(containers.Append("symlink_rootfs")));
+  ASSERT_TRUE(
+      base::CreateSymbolicLink(containers.Append("penguin/rootfs"),
+                               containers.Append("symlink_rootfs/rootfs")));
+
+  std::vector<std::string> found =
+      ServiceImpl::DiscoverLxdContainerRootfsNames(raw_mount);
+  EXPECT_EQ(found, (std::vector<std::string>{"dev", "penguin"}));
+}
+
 }  // namespace maitred
 }  // namespace vm_tools

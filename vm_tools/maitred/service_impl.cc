@@ -5,12 +5,14 @@
 #include "vm_tools/maitred/service_impl.h"
 
 #include <arpa/inet.h>
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <grp.h>
 #include <linux/ethtool.h>
 #include <linux/fs.h>
 #include <linux/limits.h>
+#include <linux/loop.h>
 #include <linux/sockios.h>
 #include <linux/vm_sockets.h>
 #include <net/if.h>
@@ -94,6 +96,59 @@ constexpr int64_t kGiB = 1024 * 1024 * 1024;
 constexpr char kLogindManagerInterface[] = "org.freedesktop.login1.Manager";
 constexpr char kLogindServicePath[] = "/org/freedesktop/login1";
 constexpr char kLogindServiceName[] = "org.freedesktop.login1";
+
+constexpr char kBackupStagingRoot[] = "/run/backup_mount";
+constexpr char kBackupStaging9p[] = "/run/backup_mount/9p";
+constexpr char kBackupStagingRaw[] = "/run/backup_mount/raw";
+constexpr char kDefaultBackupTarget[] = "/mnt/backup";
+constexpr char kBackupDiskFileName[] = "disk.img";
+constexpr char kBackup9pMsize[] = "131096";
+
+bool MakePrivateDir(const base::FilePath& path, mode_t mode, std::string* err) {
+  if (mkdir(path.value().c_str(), mode) == 0) {
+    return true;
+  }
+  if (errno == EEXIST) {
+    struct stat st = {};
+    if (lstat(path.value().c_str(), &st) == 0 && S_ISDIR(st.st_mode)) {
+      return true;
+    }
+  }
+  *err = base::StringPrintf("Failed to create directory %s: %s",
+                            path.value().c_str(), strerror(errno));
+  return false;
+}
+
+bool BindMountReadOnly(const base::FilePath& src,
+                       const base::FilePath& dst,
+                       int* out_errno) {
+  if (mount(src.value().c_str(), dst.value().c_str(), nullptr, MS_BIND,
+            nullptr) != 0) {
+    *out_errno = errno;
+    return false;
+  }
+  if (mount(nullptr, dst.value().c_str(), nullptr,
+            MS_BIND | MS_REMOUNT | MS_RDONLY | MS_NOSUID | MS_NODEV,
+            nullptr) != 0) {
+    *out_errno = errno;
+    umount(dst.value().c_str());
+    return false;
+  }
+  return true;
+}
+
+base::ScopedFD OpenSubdirNoFollow(int dir_fd, const char* name) {
+  return base::ScopedFD(HANDLE_EINTR(
+      openat(dir_fd, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)));
+}
+
+struct DirCloser {
+  void operator()(DIR* dir) const {
+    if (dir) {
+      closedir(dir);
+    }
+  }
+};
 
 // https://manpages.debian.org/testing/adduser/adduser.conf.5.en.html#NAME_REGEX
 constexpr LazyRE2 kUsernameRegexp = {R"([a-z][-a-z0-9_]*\$?)"};
@@ -1385,6 +1440,403 @@ grpc::Status ServiceImpl::SetUpUser(grpc::ServerContext* ctx,
   }
 
   response->set_success(true);
+  return grpc::Status::OK;
+}
+
+// static
+bool ServiceImpl::IsValidBackupTargetPath(const std::string& target) {
+  return target == kDefaultBackupTarget;
+}
+
+// static
+std::vector<std::string> ServiceImpl::DiscoverLxdContainerRootfsNames(
+    const base::FilePath& raw_mount) {
+  std::vector<std::string> containers;
+  base::ScopedFD fd(
+      HANDLE_EINTR(open(raw_mount.value().c_str(),
+                        O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)));
+  if (!fd.is_valid()) {
+    return containers;
+  }
+
+  for (const char* component :
+       {"lxd", "storage-pools", "default", "containers"}) {
+    fd = OpenSubdirNoFollow(fd.get(), component);
+    if (!fd.is_valid()) {
+      return containers;
+    }
+  }
+
+  // Duplicate fd for fdopendir since closedir closes the underlying descriptor.
+  int dup_fd = HANDLE_EINTR(fcntl(fd.get(), F_DUPFD_CLOEXEC, 0));
+  if (dup_fd < 0) {
+    return containers;
+  }
+  std::unique_ptr<DIR, DirCloser> dir(fdopendir(dup_fd));
+  if (!dir) {
+    close(dup_fd);
+    return containers;
+  }
+
+  struct dirent* entry = nullptr;
+  while ((entry = readdir(dir.get())) != nullptr) {
+    std::string_view name(entry->d_name);
+    if (name.empty() || name == "." || name == ".." ||
+        name.find('/') != std::string_view::npos) {
+      continue;
+    }
+    base::ScopedFD container_fd = OpenSubdirNoFollow(fd.get(), entry->d_name);
+    if (!container_fd.is_valid()) {
+      continue;
+    }
+    struct stat st = {};
+    if (fstatat(container_fd.get(), "rootfs", &st, AT_SYMLINK_NOFOLLOW) != 0 ||
+        !S_ISDIR(st.st_mode)) {
+      continue;
+    }
+    containers.emplace_back(name);
+  }
+
+  std::sort(containers.begin(), containers.end());
+  return containers;
+}
+
+grpc::Status ServiceImpl::MountBackup(
+    grpc::ServerContext* ctx,
+    const vm_tools::MountBackupRequest* request,
+    vm_tools::MountBackupResponse* response) {
+  base::AutoLock lock(backup_mount_lock_);
+
+  auto fail = [&](int err, std::string reason) {
+    LOG(ERROR) << "MountBackup failed: " << reason;
+    response->set_error(err);
+    response->set_failure_reason(std::move(reason));
+    return grpc::Status::OK;
+  };
+
+  if (backup_mount_state_.mounted) {
+    return fail(EALREADY,
+                "A backup is already mounted; run unmount-backup first.");
+  }
+
+  if (request->port() == 0) {
+    return fail(EINVAL, "Invalid vsock port 0.");
+  }
+
+  std::string target_str =
+      request->target().empty() ? kDefaultBackupTarget : request->target();
+  if (!IsValidBackupTargetPath(target_str)) {
+    return fail(EINVAL, base::StringPrintf("Invalid backup target path: %s",
+                                           target_str.c_str()));
+  }
+
+  const base::FilePath staging_root(kBackupStagingRoot);
+  const base::FilePath staging_9p(kBackupStaging9p);
+  const base::FilePath staging_raw(kBackupStagingRaw);
+  const base::FilePath target(target_str);
+
+  bool mounted_9p = false;
+  bool mounted_raw = false;
+  std::vector<base::FilePath> bind_mounts;
+  base::ScopedFD loop_fd;
+  base::ScopedFD disk_fd;
+
+  auto rollback = [&]() {
+    for (auto it = bind_mounts.rbegin(); it != bind_mounts.rend(); ++it) {
+      if (umount(it->value().c_str()) != 0) {
+        PLOG(WARNING) << "Rollback failed to unmount " << *it;
+      }
+      if (*it != target) {
+        rmdir(it->value().c_str());
+      }
+    }
+    if (mounted_raw) {
+      if (umount(staging_raw.value().c_str()) != 0) {
+        PLOG(WARNING) << "Rollback failed to unmount " << staging_raw;
+      }
+    }
+    if (loop_fd.is_valid()) {
+      ioctl(loop_fd.get(), LOOP_CLR_FD, 0);
+      loop_fd.reset();
+    }
+    disk_fd.reset();
+    if (mounted_9p) {
+      if (umount(staging_9p.value().c_str()) != 0) {
+        PLOG(WARNING) << "Rollback failed to unmount " << staging_9p;
+      }
+    }
+    rmdir(target.value().c_str());
+    rmdir(staging_raw.value().c_str());
+    rmdir(staging_9p.value().c_str());
+    rmdir(staging_root.value().c_str());
+  };
+
+  std::string dir_err;
+  if (!MakePrivateDir(staging_root, 0700, &dir_err) ||
+      !MakePrivateDir(staging_9p, 0700, &dir_err) ||
+      !MakePrivateDir(staging_raw, 0700, &dir_err)) {
+    rollback();
+    return fail(EIO, std::move(dir_err));
+  }
+
+  base::ScopedFD server(socket(AF_VSOCK, SOCK_STREAM | SOCK_CLOEXEC, 0));
+  if (!server.is_valid()) {
+    int err = errno;
+    rollback();
+    return fail(err, base::StringPrintf("Failed to create vsock socket: %s",
+                                        strerror(err)));
+  }
+
+  struct sockaddr_vm svm = {
+      .svm_family = AF_VSOCK,
+      .svm_port = static_cast<unsigned int>(request->port()),
+      .svm_cid = VMADDR_CID_HOST,
+  };
+  if (HANDLE_EINTR(connect(server.get(),
+                           reinterpret_cast<struct sockaddr*>(&svm),
+                           sizeof(svm))) != 0) {
+    int err = errno;
+    rollback();
+    return fail(err,
+                base::StringPrintf("Failed to connect to host 9P server: %s",
+                                   strerror(err)));
+  }
+
+  std::string mount_opts = base::StringPrintf(
+      "trans=fd,rfdno=%d,wfdno=%d,cache=none,access=any,version=9p2000.L,"
+      "msize=%s",
+      server.get(), server.get(), kBackup9pMsize);
+  if (mount("9p", staging_9p.value().c_str(), "9p",
+            MS_RDONLY | MS_NOSUID | MS_NODEV, mount_opts.c_str()) != 0) {
+    int err = errno;
+    rollback();
+    return fail(err, base::StringPrintf("Failed to mount 9P backup source: %s",
+                                        strerror(err)));
+  }
+  mounted_9p = true;
+  server.reset();
+
+  const base::FilePath disk_path = staging_9p.Append(kBackupDiskFileName);
+  disk_fd.reset(
+      HANDLE_EINTR(open(disk_path.value().c_str(), O_RDONLY | O_CLOEXEC)));
+  if (!disk_fd.is_valid()) {
+    int err = errno;
+    rollback();
+    return fail(err,
+                base::StringPrintf("Failed to open %s: %s",
+                                   disk_path.value().c_str(), strerror(err)));
+  }
+
+  base::FilePath loop_path;
+  int last_loop_err = 0;
+  for (int attempt = 0; attempt < 3; ++attempt) {
+    base::ScopedFD ctrl_fd(
+        HANDLE_EINTR(open("/dev/loop-control", O_RDWR | O_CLOEXEC)));
+    if (!ctrl_fd.is_valid()) {
+      last_loop_err = errno;
+      rollback();
+      return fail(last_loop_err,
+                  base::StringPrintf("Failed to open /dev/loop-control: %s",
+                                     strerror(last_loop_err)));
+    }
+    int loop_num = ioctl(ctrl_fd.get(), LOOP_CTL_GET_FREE);
+    if (loop_num < 0) {
+      last_loop_err = errno;
+      rollback();
+      return fail(last_loop_err,
+                  base::StringPrintf("LOOP_CTL_GET_FREE failed: %s",
+                                     strerror(last_loop_err)));
+    }
+
+    loop_path = base::FilePath(base::StringPrintf("/dev/loop%d", loop_num));
+    loop_fd.reset(
+        HANDLE_EINTR(open(loop_path.value().c_str(), O_RDONLY | O_CLOEXEC)));
+    if (!loop_fd.is_valid()) {
+      last_loop_err = errno;
+      rollback();
+      return fail(last_loop_err, base::StringPrintf("Failed to open %s: %s",
+                                                    loop_path.value().c_str(),
+                                                    strerror(last_loop_err)));
+    }
+
+    if (ioctl(loop_fd.get(), LOOP_SET_FD, disk_fd.get()) == 0) {
+      struct loop_info64 info = {};
+      info.lo_flags = LO_FLAGS_AUTOCLEAR;
+      if (ioctl(loop_fd.get(), LOOP_SET_STATUS64, &info) != 0 ||
+          ioctl(loop_fd.get(), LOOP_SET_BLOCK_SIZE, 4096UL) != 0) {
+        last_loop_err = errno;
+        ioctl(loop_fd.get(), LOOP_CLR_FD, 0);
+        loop_fd.reset();
+        break;
+      }
+      last_loop_err = 0;
+      break;
+    }
+    last_loop_err = errno;
+    loop_fd.reset();
+    if (last_loop_err != EBUSY) {
+      break;
+    }
+  }
+  disk_fd.reset();
+  if (last_loop_err != 0) {
+    rollback();
+    return fail(last_loop_err,
+                base::StringPrintf("Failed to configure loop device: %s",
+                                   strerror(last_loop_err)));
+  }
+
+  if (mount(loop_path.value().c_str(), staging_raw.value().c_str(), "btrfs",
+            MS_RDONLY | MS_NOSUID | MS_NODEV, "rescue=nologreplay") != 0) {
+    int err = errno;
+    if (err == EINVAL) {
+      if (mount(loop_path.value().c_str(), staging_raw.value().c_str(), "btrfs",
+                MS_RDONLY | MS_NOSUID | MS_NODEV,
+                "rescue=nologreplay,usebackuproot") != 0) {
+        err = errno;
+      } else {
+        err = 0;
+      }
+    }
+    if (err != 0) {
+      std::string msg =
+          err == EBUSY
+              ? "Cannot mount backup: btrfs filesystem UUID collides with an "
+                "already-mounted filesystem on Linux 6.6."
+              : base::StringPrintf(
+                    "Failed to mount btrfs backup filesystem: %s",
+                    strerror(err));
+      rollback();
+      return fail(err, std::move(msg));
+    }
+  }
+  mounted_raw = true;
+  // Close our fd; the btrfs mount keeps a reference, and LO_FLAGS_AUTOCLEAR
+  // releases the loop device when btrfs unmounts.
+  loop_fd.reset();
+
+  if (!MakePrivateDir(target, 0755, &dir_err)) {
+    rollback();
+    return fail(EIO, std::move(dir_err));
+  }
+
+  std::vector<std::string> container_names =
+      DiscoverLxdContainerRootfsNames(staging_raw);
+  if (container_names.empty()) {
+    int err = 0;
+    if (!BindMountReadOnly(staging_raw, target, &err)) {
+      rollback();
+      return fail(err,
+                  base::StringPrintf("Failed to bind-mount backup on %s: %s",
+                                     target.value().c_str(), strerror(err)));
+    }
+    bind_mounts.push_back(target);
+    response->add_mount_paths(target.value());
+  } else {
+    for (const std::string& name : container_names) {
+      base::FilePath src = staging_raw.Append("lxd")
+                               .Append("storage-pools")
+                               .Append("default")
+                               .Append("containers")
+                               .Append(name)
+                               .Append("rootfs");
+      base::FilePath dst = target.Append(name);
+      if (!MakePrivateDir(dst, 0755, &dir_err)) {
+        rollback();
+        return fail(EIO, std::move(dir_err));
+      }
+      int err = 0;
+      if (!BindMountReadOnly(src, dst, &err)) {
+        rmdir(dst.value().c_str());
+        rollback();
+        return fail(err,
+                    base::StringPrintf("Failed to bind-mount container %s: %s",
+                                       name.c_str(), strerror(err)));
+      }
+      bind_mounts.push_back(dst);
+      response->add_mount_paths(dst.value());
+    }
+  }
+
+  backup_mount_state_.mounted = true;
+  backup_mount_state_.target = target;
+  backup_mount_state_.staging_9p = staging_9p;
+  backup_mount_state_.staging_raw = staging_raw;
+  backup_mount_state_.bind_mounts = std::move(bind_mounts);
+
+  response->set_error(0);
+  LOG(INFO) << "Mounted backup read-only at " << target.value();
+  return grpc::Status::OK;
+}
+
+grpc::Status ServiceImpl::UnmountBackup(
+    grpc::ServerContext* ctx,
+    const vm_tools::UnmountBackupRequest* request,
+    vm_tools::UnmountBackupResponse* response) {
+  base::AutoLock lock(backup_mount_lock_);
+
+  auto fail = [&](int err, std::string reason) {
+    LOG(ERROR) << "UnmountBackup failed: " << reason;
+    response->set_error(err);
+    response->set_failure_reason(std::move(reason));
+    return grpc::Status::OK;
+  };
+
+  if (!backup_mount_state_.mounted) {
+    return fail(ENOENT, "No backup is currently mounted.");
+  }
+
+  std::string target_str =
+      request->target().empty() ? kDefaultBackupTarget : request->target();
+  if (target_str != backup_mount_state_.target.value()) {
+    return fail(EINVAL, base::StringPrintf("Mismatched backup target path: %s",
+                                           target_str.c_str()));
+  }
+
+  while (!backup_mount_state_.bind_mounts.empty()) {
+    const base::FilePath path = backup_mount_state_.bind_mounts.back();
+    if (umount(path.value().c_str()) != 0 && errno != EINVAL &&
+        errno != ENOENT) {
+      int err = errno;
+      std::string msg =
+          err == EBUSY
+              ? base::StringPrintf(
+                    "Backup mount %s is busy; close any files or shells using "
+                    "it and try again.",
+                    path.value().c_str())
+              : base::StringPrintf("Failed to unmount %s: %s",
+                                   path.value().c_str(), strerror(err));
+      return fail(err, std::move(msg));
+    }
+    backup_mount_state_.bind_mounts.pop_back();
+    if (path != backup_mount_state_.target) {
+      rmdir(path.value().c_str());
+    }
+  }
+
+  if (umount(backup_mount_state_.staging_raw.value().c_str()) != 0 &&
+      errno != EINVAL && errno != ENOENT) {
+    int err = errno;
+    return fail(err,
+                base::StringPrintf("Failed to unmount backup filesystem: %s",
+                                   strerror(err)));
+  }
+
+  if (umount(backup_mount_state_.staging_9p.value().c_str()) != 0 &&
+      errno != EINVAL && errno != ENOENT) {
+    int err = errno;
+    return fail(err, base::StringPrintf("Failed to unmount 9P source: %s",
+                                        strerror(err)));
+  }
+
+  rmdir(backup_mount_state_.target.value().c_str());
+  rmdir(backup_mount_state_.staging_raw.value().c_str());
+  rmdir(backup_mount_state_.staging_9p.value().c_str());
+  rmdir(kBackupStagingRoot);
+
+  backup_mount_state_ = BackupMountState{};
+  response->set_error(0);
+  LOG(INFO) << "Unmounted backup from " << target_str;
   return grpc::Status::OK;
 }
 
