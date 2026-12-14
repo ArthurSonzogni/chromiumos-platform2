@@ -1036,6 +1036,13 @@ int main(int argc, char** argv) {
   // Check for the get_info and set_timezone commands early because they do
   // not require owner ID, VM name, or container name.
   if (FLAGS_get_info) {
+    // Skip querying vm_cicerone if it is not running so callers such as debugd
+    // do not D-Bus activate it when no GuestOS VM is active.
+    if (bus->GetServiceOwnerAndBlock(vm_tools::cicerone::kVmCiceroneServiceName,
+                                     dbus::Bus::SUPPRESS_ERRORS)
+            .empty()) {
+      return 0;
+    }
     return GetInfo(proxy);
   }
 
