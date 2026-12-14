@@ -212,4 +212,16 @@ bool VmBaseImpl::MuteVmAudio(const bool muted) {
   return CrosvmControl::Get()->MuteVmAudio(GetVmSocketPath(), muted);
 }
 
+bool VmBaseImpl::MountBackup(base::ScopedFD image_fd,
+                             std::vector<std::string>* out_mount_paths,
+                             std::string* out_error) {
+  *out_error = "MountBackup is not supported for this VM type.";
+  return false;
+}
+
+bool VmBaseImpl::UnmountBackup(std::string* out_error) {
+  *out_error = "UnmountBackup is not supported for this VM type.";
+  return false;
+}
+
 }  // namespace vm_tools::concierge

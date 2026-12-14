@@ -323,4 +323,41 @@ TEST(ServiceInternalTest, TestCreateImageSpecFromFds_SizeMismatch) {
   EXPECT_FALSE(image_spec.error().empty());
 }
 
+TEST_F(ServiceTest, MountAndUnmountBackupPreconditions) {
+  EXPECT_CALL(*mock_bus_, RequestOwnership(Eq(kVmConciergeInterface), _, _))
+      .WillOnce([](const std::string& name, auto, auto cb) {
+        std::move(cb).Run(name, /*success=*/true);
+      });
+
+  base::RunLoop loop;
+  Service::CreateAndHost(
+      mock_bus_.get(), -1, base::BindOnce(&FakeMmServiceFactory),
+      base::BindLambdaForTesting([&](std::unique_ptr<Service> service) {
+        ASSERT_TRUE(service);
+
+        MountBackupRequest mount_req;
+        MountBackupResponse mount_resp =
+            service->MountBackupInternal(mount_req, base::ScopedFD());
+        EXPECT_FALSE(mount_resp.success());
+        EXPECT_EQ(mount_resp.failure_reason(), "Empty or malformed owner ID");
+
+        mount_req.set_owner_id("0123456789abcdef0123456789abcdef01234567");
+        mount_req.set_vm_name("termina");
+        mount_resp = service->MountBackupInternal(mount_req, base::ScopedFD());
+        EXPECT_FALSE(mount_resp.success());
+        EXPECT_EQ(mount_resp.failure_reason(), "VM termina is not running");
+
+        UnmountBackupRequest unmount_req;
+        unmount_req.set_owner_id("0123456789abcdef0123456789abcdef01234567");
+        unmount_req.set_vm_name("termina");
+        SuccessFailureResponse unmount_resp =
+            service->UnmountBackupInternal(unmount_req);
+        EXPECT_FALSE(unmount_resp.success());
+        EXPECT_EQ(unmount_resp.failure_reason(), "VM termina is not running");
+
+        loop.Quit();
+      }));
+  loop.Run();
+}
+
 }  // namespace vm_tools::concierge

@@ -244,6 +244,18 @@ class VmBaseImpl {
   // Mute/unmute vm audio
   virtual bool MuteVmAudio(const bool muted);
 
+  // Mounts a read-only backup disk image inside a running VM.
+  virtual bool MountBackup(base::ScopedFD image_fd,
+                           std::vector<std::string>* out_mount_paths,
+                           std::string* out_error);
+
+  // Unmounts the currently mounted backup from a running VM.
+  virtual bool UnmountBackup(std::string* out_error);
+
+  // Notifies the VM that a child process has exited; returns true if the pid
+  // belonged to an auxiliary helper process managed by this VM.
+  virtual bool OnBackupServerExited(pid_t pid) { return false; }
+
  protected:
   // Adjusts the amount of CPU the VM processes are allowed to use.
   static bool SetVmCpuRestriction(CpuRestrictionState cpu_restriction_state,

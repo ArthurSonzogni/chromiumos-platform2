@@ -434,6 +434,23 @@ class Service final : public org::chromium::VmConciergeInterface,
           brillo::dbus_utils::DBusMethodResponse<GetBaguetteImageUrlResponse>>
           response_cb) override;
 
+  // Handles a request to mount a backup disk image read-only inside a running
+  // VM.
+  void MountBackup(std::unique_ptr<brillo::dbus_utils::DBusMethodResponse<
+                       MountBackupResponse>> response_cb,
+                   const MountBackupRequest& request,
+                   const base::ScopedFD& fd) override;
+  MountBackupResponse MountBackupInternal(const MountBackupRequest& request,
+                                          const base::ScopedFD& fd);
+
+  // Handles a request to unmount the currently mounted backup from a running
+  // VM.
+  void UnmountBackup(std::unique_ptr<brillo::dbus_utils::DBusMethodResponse<
+                         SuccessFailureResponse>> response_cb,
+                     const UnmountBackupRequest& request) override;
+  SuccessFailureResponse UnmountBackupInternal(
+      const UnmountBackupRequest& request);
+
   // Creates DnsSettings from current configuration.
   DnsSettings ComposeDnsResponse();
 
@@ -705,6 +722,7 @@ class Service final : public org::chromium::VmConciergeInterface,
   FRIEND_TEST(ServiceTest, CreateDiskImageRejectsCustomMkfsOpts);
   FRIEND_TEST(ServiceTest, CreateDiskImageRejectsCustomTune2fsOpts);
   FRIEND_TEST(ServiceTest, CiceroneNotifications);
+  FRIEND_TEST(ServiceTest, MountAndUnmountBackupPreconditions);
 
   // This should be the last member of the class.
   base::WeakPtrFactory<Service> weak_ptr_factory_;

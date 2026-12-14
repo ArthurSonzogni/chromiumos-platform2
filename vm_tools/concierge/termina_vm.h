@@ -30,6 +30,7 @@
 #include <vm_protos/proto_bindings/vm_guest.grpc.pb.h>
 
 #include "vm_tools/common/vm_id.h"
+#include "vm_tools/concierge/backup_server.h"
 #include "vm_tools/concierge/seneschal_server_proxy.h"
 #include "vm_tools/concierge/vm_base_impl.h"
 #include "vm_tools/concierge/vm_builder.h"
@@ -246,6 +247,14 @@ class TerminaVm final : public VmBaseImpl {
       std::string* out_username,
       std::string* out_error) override;
 
+  bool MountBackup(base::ScopedFD image_fd,
+                   std::vector<std::string>* out_mount_paths,
+                   std::string* out_error) override;
+
+  bool UnmountBackup(std::string* out_error) override;
+
+  bool OnBackupServerExited(pid_t pid) override;
+
  private:
   // Helper class for asynchronously cleaning up the GRPC client.
   struct MaitredDeleter {
@@ -352,6 +361,9 @@ class TerminaVm final : public VmBaseImpl {
   //
   // TODO(b/237960042): this should be in vm_base once all VMs use it.
   std::unique_ptr<ScopedWlSocket> socket_;
+
+  // Host 9P backup server process if a backup is currently mounted.
+  std::unique_ptr<BackupServer> backup_server_;
 };
 
 }  // namespace vm_tools::concierge

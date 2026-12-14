@@ -104,6 +104,7 @@
 #include "vm_tools/common/naming.h"
 #include "vm_tools/common/vm_id.h"
 #include "vm_tools/concierge/arc_vm.h"
+#include "vm_tools/concierge/backup_server.h"
 #include "vm_tools/concierge/baguette_version.h"
 #include "vm_tools/concierge/byte_unit.h"
 #include "vm_tools/concierge/dbus_adaptor.h"
@@ -1263,6 +1264,12 @@ void Service::ChildExited() {
 
       // Now remove it from the vm list.
       vms_.erase(iter);
+    } else {
+      for (auto& [vm_id, vm] : vms_) {
+        if (vm->OnBackupServerExited(pid)) {
+          break;
+        }
+      }
     }
   }
 
@@ -4775,6 +4782,108 @@ void Service::GetBaguetteImageUrl(
                                       kBaguetteVersion, suffix));
   response.set_sha256(sha);
   response_cb->Return(response);
+}
+
+void Service::MountBackup(
+    std::unique_ptr<brillo::dbus_utils::DBusMethodResponse<MountBackupResponse>>
+        response_cb,
+    const MountBackupRequest& request,
+    const base::ScopedFD& fd) {
+  ASYNC_SERVICE_METHOD();
+  response_cb->Return(MountBackupInternal(request, fd));
+}
+
+MountBackupResponse Service::MountBackupInternal(
+    const MountBackupRequest& request, const base::ScopedFD& fd) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+
+  MountBackupResponse response;
+  response.set_success(false);
+
+  if (!CheckVmNameAndOwner(request, response)) {
+    return response;
+  }
+
+  VmId vm_id(request.owner_id(), request.vm_name());
+  auto iter = FindVm(vm_id);
+  if (iter == vms_.end()) {
+    response.set_failure_reason("VM " + vm_id.name() + " is not running");
+    LOG(ERROR) << response.failure_reason();
+    return response;
+  }
+
+  if (iter->second->GetInfo().type != apps::VmType::BAGUETTE) {
+    response.set_failure_reason(
+        "MountBackup is only supported for Baguette VMs.");
+    LOG(ERROR) << response.failure_reason();
+    return response;
+  }
+
+  std::string error;
+  if (!ValidateBackupDiskImageFd(fd.get(), &error)) {
+    response.set_failure_reason(error);
+    LOG(ERROR) << response.failure_reason();
+    return response;
+  }
+
+  base::ScopedFD dup_fd(HANDLE_EINTR(fcntl(fd.get(), F_DUPFD_CLOEXEC, 0)));
+  if (!dup_fd.is_valid()) {
+    response.set_failure_reason(base::StringPrintf(
+        "Failed to duplicate backup file descriptor: %s", strerror(errno)));
+    LOG(ERROR) << response.failure_reason();
+    return response;
+  }
+
+  std::vector<std::string> mount_paths;
+  if (!iter->second->MountBackup(std::move(dup_fd), &mount_paths, &error)) {
+    response.set_failure_reason(error);
+    LOG(ERROR) << response.failure_reason();
+    return response;
+  }
+
+  response.set_success(true);
+  for (std::string& path : mount_paths) {
+    response.add_mount_paths(std::move(path));
+  }
+  return response;
+}
+
+void Service::UnmountBackup(
+    std::unique_ptr<brillo::dbus_utils::DBusMethodResponse<
+        SuccessFailureResponse>> response_cb,
+    const UnmountBackupRequest& request) {
+  ASYNC_SERVICE_METHOD();
+  response_cb->Return(UnmountBackupInternal(request));
+}
+
+SuccessFailureResponse Service::UnmountBackupInternal(
+    const UnmountBackupRequest& request) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+
+  SuccessFailureResponse response;
+  response.set_success(false);
+
+  if (!CheckVmNameAndOwner(request, response)) {
+    return response;
+  }
+
+  VmId vm_id(request.owner_id(), request.vm_name());
+  auto iter = FindVm(vm_id);
+  if (iter == vms_.end()) {
+    response.set_failure_reason("VM " + vm_id.name() + " is not running");
+    LOG(ERROR) << response.failure_reason();
+    return response;
+  }
+
+  std::string error;
+  if (!iter->second->UnmountBackup(&error)) {
+    response.set_failure_reason(error);
+    LOG(ERROR) << response.failure_reason();
+    return response;
+  }
+
+  response.set_success(true);
+  return response;
 }
 
 std::optional<VhostUserFrontParam> Service::InvokeVhostUserFsBackend(

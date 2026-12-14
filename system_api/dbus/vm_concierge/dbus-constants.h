@@ -45,6 +45,7 @@ const char kListUsbDeviceMethod[] = "ListUsbDevices";
 const char kListVmDisksMethod[] = "ListVmDisks";
 const char kListVmsMethod[] = "ListVms";
 const char kModifyFakePowerConfigMethod[] = "ModifyFakePowerConfig";
+const char kMountBackupMethod[] = "MountBackup";
 const char kMuteVmAudioMethod[] = "MuteVmAudio";
 const char kReclaimVmMemoryMethod[] = "ReclaimVmMemory";
 const char kResizeDiskImageMethod[] = "ResizeDiskImage";
@@ -62,6 +63,7 @@ const char kStopVmWithoutOwnerIdMethod[] = "StopVmWithoutOwnerId";
 const char kSuspendVmMethod[] = "SuspendVm";
 const char kSwapVmMethod[] = "SwapVm";
 const char kSyncVmTimesMethod[] = "SyncVmTimes";
+const char kUnmountBackupMethod[] = "UnmountBackup";
 // keep-sorted end
 
 // keep-sorted start
@@ -75,7 +77,7 @@ const char kVmStoppedSignal[] = "VmStoppedSignal";
 const char kVmStoppingSignal[] = "VmStoppingSignal";
 const char kVmSwappingSignal[] = "VmSwappingSignal";
 // keep-sorted end
-// LINT.ThenChange(vm_tools/dbus_bindings/org.chromium.VmConcierge.xml)
+// LINT.ThenChange(/vm_tools/dbus_bindings/org.chromium.VmConcierge.xml)
 
 const char kArcVmName[] = "arcvm";
 

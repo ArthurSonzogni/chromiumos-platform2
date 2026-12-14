@@ -517,6 +517,28 @@
         </tp:docstring>
       </arg>
     </method>
+    <method name="MountBackup">
+      <tp:docstring>
+        Mounts a backup disk image read-only inside a running VM.
+      </tp:docstring>
+      <annotation name="org.chromium.DBus.Method.Kind" value="async" />
+      <arg type="ay" name="request" direction="in">
+        <annotation name="org.chromium.DBus.Argument.ProtobufClass"
+                    value="vm_concierge/concierge_service.pb.h;vm_tools::concierge::MountBackupRequest"/>
+      </arg>
+      <arg type="h" name="fd" direction="in">
+        <tp:docstring>
+          Read-only file descriptor to the backup disk image.
+        </tp:docstring>
+      </arg>
+      <arg type="ay" name="response" direction="out">
+        <annotation name="org.chromium.DBus.Argument.ProtobufClass"
+                    value="vm_concierge/concierge_service.pb.h;vm_tools::concierge::MountBackupResponse"/>
+        <tp:docstring>
+          Returns success==true when successful, failure_reason is set on failure.
+        </tp:docstring>
+      </arg>
+    </method>
     <method name="MuteVmAudio">
       <tp:docstring>
         Mute/unmute VM Audio
@@ -806,6 +828,23 @@
                     value="vm_concierge/concierge_service.pb.h;vm_tools::concierge::SyncVmTimesResponse"/>
         <tp:docstring>
           Returns failures for the count of failures and failure_reason for reasons.
+        </tp:docstring>
+      </arg>
+    </method>
+    <method name="UnmountBackup">
+      <tp:docstring>
+        Unmounts the currently mounted backup from a running VM.
+      </tp:docstring>
+      <annotation name="org.chromium.DBus.Method.Kind" value="async" />
+      <arg type="ay" name="request" direction="in">
+        <annotation name="org.chromium.DBus.Argument.ProtobufClass"
+                    value="vm_concierge/concierge_service.pb.h;vm_tools::concierge::UnmountBackupRequest"/>
+      </arg>
+      <arg type="ay" name="response" direction="out">
+        <annotation name="org.chromium.DBus.Argument.ProtobufClass"
+                    value="vm_concierge/concierge_service.pb.h;vm_tools::concierge::SuccessFailureResponse"/>
+        <tp:docstring>
+          Returns success==true when successful, failure_reason is set on failure.
         </tp:docstring>
       </arg>
     </method>

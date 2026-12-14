@@ -5,6 +5,7 @@
 #include "vm_tools/concierge/termina_vm.h"
 
 #include <arpa/inet.h>
+#include <errno.h>
 #include <linux/capability.h>
 #include <signal.h>
 #include <sys/epoll.h>
@@ -65,6 +66,12 @@ constexpr int64_t kStartTerminaTimeoutSeconds = 150;
 
 // How long to wait before timing out on regular RPCs.
 constexpr int64_t kDefaultTimeoutSeconds = 20;
+
+// How long to wait before timing out on MountBackup RPCs (slow media/btrfs).
+constexpr int64_t kBackupMountTimeoutSeconds = 60;
+
+// Guest target mount directory for backup images.
+constexpr char kBackupTargetPath[] = "/mnt/backup";
 
 // How long to wait before timing out on child process exits.
 constexpr base::TimeDelta kChildExitTimeout = base::Seconds(10);
@@ -318,6 +325,10 @@ grpc::Status TerminaVm::SendVMShutdownMessage() {
 }
 
 bool TerminaVm::Shutdown() {
+  base::ScopedClosureRunner reset_backup_server(
+      base::BindOnce([](TerminaVm* vm) { vm->backup_server_.reset(); },
+                     base::Unretained(this)));
+
   // Notify permission service of VM destruction.
   if (!permission_token_.empty()) {
     vm_permission::UnregisterVm(bus_, vm_permission_service_proxy_, id_);
@@ -1090,6 +1101,125 @@ bool TerminaVm::SetUpUser(
 
   *out_error = response.failure_reason();
   LOG(ERROR) << "SetUpUser RPC returned an error: " << *out_error;
+  return false;
+}
+
+bool TerminaVm::MountBackup(base::ScopedFD image_fd,
+                            std::vector<std::string>* out_mount_paths,
+                            std::string* out_error) {
+  DCHECK(out_mount_paths);
+  DCHECK(out_error);
+
+  if (classification_ != apps::VmType::BAGUETTE) {
+    *out_error = "MountBackup is only supported for Baguette VMs.";
+    return false;
+  }
+
+  if (backup_server_) {
+    *out_error =
+        "A backup is already mounted in this VM; run `vmc unmount-backup` "
+        "first.";
+    return false;
+  }
+
+  if (!stub_) {
+    *out_error = "maitred stub not initialized";
+    return false;
+  }
+
+  std::unique_ptr<BackupServer> server =
+      BackupServer::Create(vsock_cid_, std::move(image_fd), out_error);
+  if (!server) {
+    return false;
+  }
+
+  vm_tools::MountBackupRequest request;
+  request.set_port(server->port());
+  request.set_target(kBackupTargetPath);
+
+  vm_tools::MountBackupResponse response;
+  grpc::ClientContext ctx;
+  ctx.set_deadline(gpr_time_add(
+      gpr_now(GPR_CLOCK_MONOTONIC),
+      gpr_time_from_seconds(kBackupMountTimeoutSeconds, GPR_TIMESPAN)));
+
+  grpc::Status status = stub_->MountBackup(&ctx, request, &response);
+  if (!status.ok()) {
+    *out_error = base::StringPrintf("MountBackup RPC failed: %s",
+                                    status.error_message().c_str());
+    LOG(ERROR) << *out_error;
+    return false;
+  }
+  if (response.error() != 0 || !response.failure_reason().empty()) {
+    if (response.error() == ENOENT) {
+      backup_server_.reset();
+    }
+    *out_error = response.failure_reason().empty()
+                     ? base::StringPrintf("MountBackup failed: %s",
+                                          strerror(response.error()))
+                     : response.failure_reason();
+    LOG(ERROR) << *out_error;
+    return false;
+  }
+
+  out_mount_paths->assign(response.mount_paths().begin(),
+                          response.mount_paths().end());
+  backup_server_ = std::move(server);
+  return true;
+}
+
+bool TerminaVm::UnmountBackup(std::string* out_error) {
+  DCHECK(out_error);
+
+  if (classification_ != apps::VmType::BAGUETTE) {
+    *out_error = "UnmountBackup is only supported for Baguette VMs.";
+    return false;
+  }
+
+  if (!stub_) {
+    backup_server_.reset();
+    *out_error = "maitred stub not initialized";
+    return false;
+  }
+
+  vm_tools::UnmountBackupRequest request;
+  request.set_target(kBackupTargetPath);
+
+  vm_tools::UnmountBackupResponse response;
+  grpc::ClientContext ctx;
+  ctx.set_deadline(gpr_time_add(
+      gpr_now(GPR_CLOCK_MONOTONIC),
+      gpr_time_from_seconds(kDefaultTimeoutSeconds, GPR_TIMESPAN)));
+
+  grpc::Status status = stub_->UnmountBackup(&ctx, request, &response);
+  if (!status.ok()) {
+    *out_error = base::StringPrintf("UnmountBackup RPC failed: %s",
+                                    status.error_message().c_str());
+    LOG(ERROR) << *out_error;
+    return false;
+  }
+  if (response.error() != 0 || !response.failure_reason().empty()) {
+    if (response.error() == ENOENT) {
+      backup_server_.reset();
+    }
+    *out_error = response.failure_reason().empty()
+                     ? base::StringPrintf("UnmountBackup failed: %s",
+                                          strerror(response.error()))
+                     : response.failure_reason();
+    LOG(ERROR) << *out_error;
+    return false;
+  }
+
+  backup_server_.reset();
+  return true;
+}
+
+bool TerminaVm::OnBackupServerExited(pid_t pid) {
+  if (backup_server_ && backup_server_->OnChildExited(pid)) {
+    LOG(WARNING) << "Backup 9P server pid " << pid << " exited for VM "
+                 << vsock_cid_;
+    return true;
+  }
   return false;
 }
 
