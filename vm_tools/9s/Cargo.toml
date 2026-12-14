@@ -11,3 +11,4 @@ libchromeos = { path = "../../libchromeos-rs" } # provided by ebuild
 p9 = "0.3.1"
 log = "0.4"
 vsock = "0.5"
+zstd = { version = "0.14", default-features = false }

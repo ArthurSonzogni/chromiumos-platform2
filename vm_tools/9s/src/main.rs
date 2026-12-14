@@ -5,6 +5,9 @@
 /// Runs a [9P] server.
 ///
 /// [9P]: http://man.cat-v.org/plan_9/5/0intro
+mod disk_server;
+mod zstd_disk;
+
 use libc::gid_t;
 
 use std::ffi::CString;
@@ -25,6 +28,9 @@ use std::string;
 use std::sync::Arc;
 use std::thread;
 
+use crate::disk_server::SingleFile9pServer;
+use crate::zstd_disk::DiskBackend;
+
 use libchromeos::panic_handler::install_memfd_handler;
 use libchromeos::syslog;
 use log::error;
@@ -34,23 +40,28 @@ use vsock::VsockListener;
 use vsock::VMADDR_CID_ANY;
 
 const DEFAULT_BUFFER_SIZE: usize = 8192;
+const DISK_BUFFER_SIZE: usize = 128 * 1024 + 4096;
 
 // Address family identifiers.
 const VSOCK: &str = "vsock:";
+const VSOCK_FD: &str = "vsock-fd:";
 const UNIX: &str = "unix:";
 const UNIX_FD: &str = "unix-fd:";
 
 // Usage for this program.
-const USAGE: &str = "9s [options] {vsock:<port>|unix:<path>|unix-fd:<fd>|<ip>:<port>}";
+const USAGE: &str =
+    "9s [options] {vsock:<port>|vsock-fd:<fd>|unix:<path>|unix-fd:<fd>|<ip>:<port>}";
 
 // Program name.
 const IDENT: &str = "9s";
 
 enum ListenAddress {
+    #[allow(dead_code)]
     Net(net::SocketAddr),
     Unix(String),
     UnixFd(RawFd),
     Vsock(c_uint),
+    VsockFd(RawFd),
 }
 
 #[derive(Debug)]
@@ -58,10 +69,12 @@ enum ParseAddressError {
     MissingUnixPath,
     MissingUnixFd,
     MissingVsockPort,
+    MissingVsockFd,
     Net(net::AddrParseError),
     Unix(string::ParseError),
     UnixFd(ParseIntError),
     Vsock(ParseIntError),
+    VsockFd(ParseIntError),
 }
 
 impl fmt::Display for ParseAddressError {
@@ -70,10 +83,12 @@ impl fmt::Display for ParseAddressError {
             ParseAddressError::MissingUnixPath => write!(f, "missing unix path"),
             ParseAddressError::MissingUnixFd => write!(f, "missing unix file descriptor"),
             ParseAddressError::MissingVsockPort => write!(f, "missing vsock port number"),
+            ParseAddressError::MissingVsockFd => write!(f, "missing vsock file descriptor"),
             ParseAddressError::Net(ref e) => e.fmt(f),
             ParseAddressError::Unix(ref e) => write!(f, "invalid unix path: {}", e),
             ParseAddressError::UnixFd(ref e) => write!(f, "invalid file descriptor: {}", e),
             ParseAddressError::Vsock(ref e) => write!(f, "invalid vsock port number: {}", e),
+            ParseAddressError::VsockFd(ref e) => write!(f, "invalid vsock file descriptor: {}", e),
         }
     }
 }
@@ -89,6 +104,14 @@ impl FromStr for ListenAddress {
                 ))
             } else {
                 Err(ParseAddressError::MissingVsockPort)
+            }
+        } else if let Some(s) = s.strip_prefix(VSOCK_FD) {
+            if !s.is_empty() {
+                Ok(ListenAddress::VsockFd(
+                    s.parse().map_err(ParseAddressError::VsockFd)?,
+                ))
+            } else {
+                Err(ParseAddressError::MissingVsockFd)
             }
         } else if let Some(s) = s.strip_prefix(UNIX) {
             if !s.is_empty() {
@@ -119,6 +142,7 @@ enum Error {
     Address(ParseAddressError),
     Argument(getopts::Fail),
     Cid(ParseIntError),
+    DiskImageFd(ParseIntError),
     IdMapConvertHost(String),
     IdMapConvertClient(String),
     IdMapDuplicate(String),
@@ -128,6 +152,7 @@ enum Error {
     SocketGid(ParseIntError),
     SocketPathNotAbsolute(PathBuf),
     Syslog(syslog::Error),
+    UnsupportedDiskServerAddress,
 }
 
 impl fmt::Display for Error {
@@ -136,6 +161,7 @@ impl fmt::Display for Error {
             Error::Address(ref e) => e.fmt(f),
             Error::Argument(ref e) => e.fmt(f),
             Error::Cid(ref e) => write!(f, "invalid cid value: {}", e),
+            Error::DiskImageFd(ref e) => write!(f, "invalid disk image fd value: {}", e),
             Error::IdMapConvertClient(ref s) => {
                 write!(f, "malformed client portion of id map ({})", s)
             }
@@ -153,6 +179,10 @@ impl fmt::Display for Error {
                 write!(f, "unix socket path must be absolute: {:?}", p)
             }
             Error::Syslog(ref e) => write!(f, "failed to initialize syslog: {}", e),
+            Error::UnsupportedDiskServerAddress => write!(
+                f,
+                "`--disk-image-fd` only supports `vsock:` or `vsock-fd:` listen addresses"
+            ),
         }
     }
 }
@@ -246,7 +276,7 @@ fn adjust_socket_ownership(path: &Path, gid: gid_t) -> io::Result<()> {
     // Safe as kernel only reads from the path and we know it is properly
     // formed and we check the result for errors.
     // Note: calling chown with uid -1 will preserve current user ownership.
-    let res = unsafe { libc::chown(path_cstr.as_ptr(), libc::uid_t::max_value(), gid) };
+    let res = unsafe { libc::chown(path_cstr.as_ptr(), libc::uid_t::MAX, gid) };
     if res < 0 {
         return Err(io::Error::last_os_error());
     }
@@ -317,6 +347,77 @@ fn run_unix_server_with_fd(server_params: Arc<ServerParams>, fd: RawFd) -> io::R
     run_unix_server(server_params, listener)
 }
 
+fn dup_fd_cloexec(raw_fd: RawFd) -> io::Result<RawFd> {
+    // Safe because this doesn't modify any memory and we check the return value.
+    let fd = unsafe { libc::fcntl(raw_fd, libc::F_DUPFD_CLOEXEC, 0) };
+    if fd < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(fd)
+}
+
+fn open_read_only_disk_image_fd(raw_fd: RawFd) -> io::Result<File> {
+    let fd = dup_fd_cloexec(raw_fd)?;
+    // Safe because `fd` was just created via F_DUPFD_CLOEXEC and we own it.
+    let file = unsafe { File::from_raw_fd(fd) };
+
+    let flags = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETFL) };
+    if flags < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    if (flags & libc::O_ACCMODE) != libc::O_RDONLY {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Disk image file descriptor must be opened read-only",
+        ));
+    }
+
+    let metadata = file.metadata()?;
+    if !metadata.file_type().is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Disk image file descriptor must refer to a regular file",
+        ));
+    }
+
+    Ok(file)
+}
+
+fn vsock_listener_from_fd(raw_fd: RawFd) -> io::Result<VsockListener> {
+    let fd = dup_fd_cloexec(raw_fd)?;
+    // Safe because `fd` was just created via F_DUPFD_CLOEXEC and we own it.
+    let file = unsafe { File::from_raw_fd(fd) };
+    let metadata = file.metadata()?;
+    if !metadata.file_type().is_socket() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Supplied file descriptor is not a socket",
+        ));
+    }
+    // Safe because we verified it is a listening socket owned by `file`.
+    Ok(unsafe { VsockListener::from_raw_fd(file.into_raw_fd()) })
+}
+
+fn run_disk_vsock_server(
+    listener: VsockListener,
+    accept_cid: u32,
+    backend: DiskBackend,
+) -> io::Result<()> {
+    let mut server = SingleFile9pServer::new(backend);
+    loop {
+        let (stream, peer) = listener.accept()?;
+        if accept_cid != peer.cid() {
+            warn!("ignoring connection from {}", peer);
+            continue;
+        }
+
+        info!("accepted disk 9p connection from {}", peer);
+        let mut reader = BufReader::with_capacity(DISK_BUFFER_SIZE, stream.try_clone()?);
+        let mut writer = BufWriter::with_capacity(DISK_BUFFER_SIZE, stream);
+        return server.serve_connection(&mut reader, &mut writer);
+    }
+}
+
 fn add_id_mapping<T: Clone + FromStr + Ord>(s: &str, map: &mut p9::ServerIdMap<T>) -> Result<()> {
     let components: Vec<&str> = s.split(':').collect();
     if components.len() != 2 {
@@ -370,6 +471,12 @@ fn main() -> Result<()> {
         "translate gids from host to client",
         "GID:GID",
     );
+    opts.optopt(
+        "",
+        "disk-image-fd",
+        "serve a single read-only disk image from this file descriptor",
+        "FD",
+    );
     opts.optflag("h", "help", "print this help menu");
 
     let matches = opts
@@ -378,6 +485,36 @@ fn main() -> Result<()> {
 
     if matches.opt_present("h") || matches.free.is_empty() {
         print!("{}", opts.usage(USAGE));
+        return Ok(());
+    }
+
+    let disk_image_fd = matches
+        .opt_get::<RawFd>("disk-image-fd")
+        .map_err(Error::DiskImageFd)?;
+
+    if let Some(raw_fd) = disk_image_fd {
+        syslog::init(IDENT.to_string(), false /* log_to_stderr */).map_err(Error::Syslog)?;
+
+        let accept_cid = if let Some(cid) = matches.opt_str("accept_cid") {
+            cid.parse::<u32>().map_err(Error::Cid)
+        } else {
+            Err(Error::MissingAcceptCid)
+        }?;
+
+        let listener = match matches.free[0]
+            .parse::<ListenAddress>()
+            .map_err(Error::Address)?
+        {
+            ListenAddress::Vsock(port) => {
+                VsockListener::bind_with_cid_port(VMADDR_CID_ANY, port).map_err(Error::IO)?
+            }
+            ListenAddress::VsockFd(fd) => vsock_listener_from_fd(fd).map_err(Error::IO)?,
+            _ => return Err(Error::UnsupportedDiskServerAddress),
+        };
+
+        let image_file = open_read_only_disk_image_fd(raw_fd).map_err(Error::IO)?;
+        let backend = DiskBackend::from_file(image_file).map_err(Error::IO)?;
+        run_disk_vsock_server(listener, accept_cid, backend).map_err(Error::IO)?;
         return Ok(());
     }
 
@@ -413,6 +550,12 @@ fn main() -> Result<()> {
                 Err(Error::MissingAcceptCid)
             }?;
             run_vsock_server(server_params, port, accept_cid).map_err(Error::IO)?;
+        }
+        ListenAddress::VsockFd(_) => {
+            return Err(Error::IO(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "`vsock-fd:` is only supported with `--disk-image-fd`",
+            )));
         }
         ListenAddress::Net(_) => {
             error!("Network server unimplemented");
