@@ -30,6 +30,7 @@ enum VmcError {
     DiskOperation(String, Box<dyn Error>),
     ExpectedCrosUserIdHash,
     ExpectedUIntSize,
+    ExpectedFileName,
     ExpectedName,
     ExpectedNoArgs,
     ExpectedPath,
@@ -60,6 +61,7 @@ use self::VmcError::*;
 
 // Optional flag used with "vmc container" command. Use this with the getopts crate API.
 static PRIVILEGED_FLAG: &str = "privileged";
+const DEFAULT_BACKUP_VM_NAME: &str = "termina";
 
 // Remove useless expression items that the `try_command!()` macro captures and stringifies when
 // generating a `VmcError::Command`.
@@ -96,6 +98,7 @@ impl fmt::Display for VmcError {
                 "expected unsigned integer for the disk size. (e.g. 1000000000, 256M, 1G)"
             ),
             ExpectedName => write!(f, "expected <name>"),
+            ExpectedFileName => write!(f, "expected <file name> [removable storage name]"),
             ExpectedPath => write!(f, "expected <path>"),
             ExpectedSize => write!(f, "expected <size>"),
             ExpectedVmAndContainer => write!(
@@ -1135,6 +1138,89 @@ impl<'a, 'b, 'c> Command<'a, 'b, 'c> {
         println!("VM type of this backup is: {vm_type}");
         Ok(())
     }
+
+    fn mount_backup(&mut self) -> VmcResult {
+        let mut opts = Options::new();
+        opts.optopt(
+            "",
+            "vm",
+            "name of the VM to mount the backup in (default: termina)",
+            "NAME",
+        );
+        opts.optflag("h", "help", "print this help menu");
+
+        let matches = opts.parse(self.args)?;
+        if matches.opt_present("help") {
+            println!(
+                "{}",
+                opts.usage(concat!(
+                    "Usage: vmc mount-backup [--vm <vm name>] ",
+                    "<file name> [<removable storage name>]",
+                ))
+            );
+            return Ok(());
+        }
+
+        let vm_name = matches
+            .opt_str("vm")
+            .unwrap_or_else(|| DEFAULT_BACKUP_VM_NAME.to_owned());
+
+        let (file_name, removable_media) = match matches.free.len() {
+            1 => (&matches.free[0], None),
+            2 => (&matches.free[0], Some(matches.free[1].as_str())),
+            _ => return Err(ExpectedFileName.into()),
+        };
+
+        let mount_paths = try_command!(self.methods.vm_mount_backup(
+            &vm_name,
+            self.user_id_hash,
+            file_name,
+            removable_media,
+        ));
+
+        println!("Mounted backup (read-only) in VM '{}':", vm_name);
+        for path in mount_paths {
+            println!("  {}", path);
+        }
+        if vm_name == DEFAULT_BACKUP_VM_NAME {
+            println!("Run `vmc unmount-backup` when finished.");
+        } else {
+            println!("Run `vmc unmount-backup --vm {}` when finished.", vm_name);
+        }
+        Ok(())
+    }
+
+    fn unmount_backup(&mut self) -> VmcResult {
+        let mut opts = Options::new();
+        opts.optopt(
+            "",
+            "vm",
+            "name of the VM to unmount the backup from (default: termina)",
+            "NAME",
+        );
+        opts.optflag("h", "help", "print this help menu");
+
+        let matches = opts.parse(self.args)?;
+        if matches.opt_present("help") {
+            println!(
+                "{}",
+                opts.usage("Usage: vmc unmount-backup [--vm <vm name>]")
+            );
+            return Ok(());
+        }
+
+        if !matches.free.is_empty() {
+            return Err(ExpectedNoArgs.into());
+        }
+
+        let vm_name = matches
+            .opt_str("vm")
+            .unwrap_or_else(|| DEFAULT_BACKUP_VM_NAME.to_owned());
+
+        try_command!(self.methods.vm_unmount_backup(&vm_name, self.user_id_hash));
+        println!("Unmounted backup from VM '{}'.", vm_name);
+        Ok(())
+    }
 }
 
 const USAGE: &str = " [
@@ -1159,6 +1245,8 @@ const USAGE: &str = " [
   |  export [-d] [-f] <vm name> <file name> [<removable storage name>]
   |  import [--vm-type <vm type>] <vm name> <file name> [<removable storage name>]
   |  inspect-backup <file name> [<removable storage name>]
+  |  mount-backup [--vm <vm name>] <file name> [<removable storage name>]
+  |  unmount-backup [--vm <vm name>]
   |  resize <vm name> <size>
   |  list
   |  logs <vm name> [<output file name>]
@@ -1254,6 +1342,8 @@ impl Vmc<'_> {
             "usb-list" => command.usb_list(),
             "key-attach" => command.key_attach(),
             "inspect-backup" => command.inspect_backup(),
+            "mount-backup" => command.mount_backup(),
+            "unmount-backup" => command.unmount_backup(),
             "allow-all-io-devices" => {
                 self.try_chromebox_command(|| command.allow_all_io_devices(), command_name)
             }
@@ -1554,6 +1644,21 @@ mod tests {
             ],
             &["vmc", "import", "termina", "file name"],
             &["vmc", "import", "termina", "file name", "removable media"],
+            &["vmc", "mount-backup", "backup.img.zst"],
+            &["vmc", "mount-backup", "backup.img.zst", "usb0"],
+            &["vmc", "mount-backup", "--vm", "myvm", "backup.img.zst"],
+            &[
+                "vmc",
+                "mount-backup",
+                "--vm",
+                "myvm",
+                "backup.img.zst",
+                "usb0",
+            ],
+            &["vmc", "mount-backup", "--help"],
+            &["vmc", "unmount-backup"],
+            &["vmc", "unmount-backup", "--vm", "myvm"],
+            &["vmc", "unmount-backup", "--help"],
             &["vmc", "list"],
             &["vmc", "logs", "cowcat"],
             &["vmc", "logs", "cowcat", "problem_logs.txt"],
@@ -1655,6 +1760,11 @@ mod tests {
             ],
             &["vmc", "import", "termina"],
             &["vmc", "import", "termina", "too", "many", "args"],
+            &["vmc", "mount-backup"],
+            &["vmc", "mount-backup", "--vm", "myvm"],
+            &["vmc", "mount-backup", "a", "b", "c"],
+            &["vmc", "unmount-backup", "extra"],
+            &["vmc", "unmount-backup", "--vm", "myvm", "extra"],
             &["vmc", "list", "extra args"],
             &["vmc", "logs"],
             &["vmc", "share"],

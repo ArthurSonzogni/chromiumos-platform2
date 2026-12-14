@@ -88,6 +88,8 @@ pub enum ChromeOSError {
     FailedGetVmInfo,
     FailedListDiskImages(String),
     FailedListUsb,
+    FailedMountBackup(String),
+    FailedUnmountBackup(String),
     FailedMetricsSend {
         exit_code: Option<i32>,
     },
@@ -201,6 +203,8 @@ impl fmt::Display for ChromeOSError {
             }
             FailedListDiskImages(reason) => write!(f, "failed to list disk images: {}", reason),
             FailedListUsb => write!(f, "failed to get list of usb devices attached to vm"),
+            FailedMountBackup(reason) => write!(f, "failed to mount backup: {}", reason),
+            FailedUnmountBackup(reason) => write!(f, "failed to unmount backup: {}", reason),
             FailedMetricsSend { exit_code } => {
                 write!(f, "failed to send metrics")?;
                 if let Some(code) = exit_code {
@@ -2797,6 +2801,62 @@ impl Methods {
         }
 
         Err("No vm_type found in backup".into())
+    }
+
+    pub fn vm_mount_backup(
+        &mut self,
+        vm_name: &str,
+        user_id_hash: &str,
+        file_name: &str,
+        removable_media: Option<&str>,
+    ) -> Result<Vec<String>, Box<dyn Error>> {
+        self.ensure_vm_technology_enabled(user_id_hash)?;
+        let input_file = self.open_input_file(
+            user_id_hash,
+            file_name,
+            removable_media,
+            OpenSafelyOptions::new().read(true),
+        )?;
+
+        let mut request = MountBackupRequest::new();
+        request.vm_name = vm_name.to_owned();
+        request.owner_id = user_id_hash.to_owned();
+
+        let response: MountBackupResponse = ProtoMessage::parse_from_bytes(
+            &self
+                .concierge_client()?
+                .mount_backup(request.write_to_bytes()?, input_file.fd)?,
+        )?;
+
+        if !response.success {
+            return Err(FailedMountBackup(response.failure_reason).into());
+        }
+
+        Ok(response.mount_paths)
+    }
+
+    pub fn vm_unmount_backup(
+        &mut self,
+        vm_name: &str,
+        user_id_hash: &str,
+    ) -> Result<(), Box<dyn Error>> {
+        self.ensure_vm_technology_enabled(user_id_hash)?;
+
+        let mut request = UnmountBackupRequest::new();
+        request.vm_name = vm_name.to_owned();
+        request.owner_id = user_id_hash.to_owned();
+
+        let response: SuccessFailureResponse = ProtoMessage::parse_from_bytes(
+            &self
+                .concierge_client()?
+                .unmount_backup(request.write_to_bytes()?)?,
+        )?;
+
+        if !response.success {
+            return Err(FailedUnmountBackup(response.failure_reason).into());
+        }
+
+        Ok(())
     }
 }
 
