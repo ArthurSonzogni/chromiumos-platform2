@@ -778,6 +778,31 @@ TEST_F(UpdateDeviceInfoStateHandlerTest,
   EXPECT_FALSE(update_device_info.hide_google_sku());
 }
 
+TEST_F(UpdateDeviceInfoStateHandlerTest,
+       InitializeState_Force_Uppercase_Serial_Number) {
+  std::string textproto = R"(
+     force_uppercase_serial_number: true
+   )";
+  auto handler = CreateStateHandler({.rmad_config_text = textproto});
+
+  EXPECT_EQ(handler->InitializeState(), RMAD_ERROR_OK);
+
+  auto update_device_info = handler->GetState().update_device_info();
+
+  EXPECT_TRUE(update_device_info.force_uppercase_serial_number());
+}
+
+TEST_F(UpdateDeviceInfoStateHandlerTest,
+       InitializeState_Force_Uppercase_Serial_Number_Unset) {
+  auto handler = CreateStateHandler({});
+
+  EXPECT_EQ(handler->InitializeState(), RMAD_ERROR_OK);
+
+  auto update_device_info = handler->GetState().update_device_info();
+
+  EXPECT_FALSE(update_device_info.force_uppercase_serial_number());
+}
+
 // Sku filter and description override.
 TEST_F(UpdateDeviceInfoStateHandlerTest,
        InitializeState_SkuFilterSingleSku_Success) {
@@ -953,6 +978,42 @@ TEST_F(UpdateDeviceInfoStateHandlerTest,
   EXPECT_EQ(sku_set_, kSkuList[kNewSkuSelection]);
   EXPECT_EQ(custom_label_set_, kCustomLabelTagList[kNewCustomLabelSelection]);
   EXPECT_EQ(dram_part_num_set_, kNewDramPartNum);
+}
+
+TEST_F(UpdateDeviceInfoStateHandlerTest,
+       GetNextStateCase_ForceUppercaseSerialNumber_Success) {
+  std::string textproto = R"(
+     force_uppercase_serial_number: true
+   )";
+  auto handler = CreateStateHandler({.rmad_config_text = textproto});
+  EXPECT_EQ(handler->InitializeState(), RMAD_ERROR_OK);
+
+  auto state = CreateStateReply(handler, {.serial_number = "abc1234"});
+  auto [error, state_case] = handler->GetNextStateCase(state);
+
+  EXPECT_EQ(error, RMAD_ERROR_OK);
+  EXPECT_EQ(state_case, RmadState::StateCase::kUpdateRoFirmware);
+  EXPECT_EQ(serial_number_set_, "ABC1234");
+  EXPECT_EQ(handler->GetState().update_device_info().serial_number(),
+            "ABC1234");
+}
+
+TEST_F(UpdateDeviceInfoStateHandlerTest,
+       GetNextStateCase_ForceUppercaseSerialNumber_OriginalLowercase_Success) {
+  std::string textproto = R"(
+     force_uppercase_serial_number: true
+   )";
+  auto handler = CreateStateHandler({.rmad_config_text = textproto});
+  EXPECT_EQ(handler->InitializeState(), RMAD_ERROR_OK);
+
+  auto state = CreateStateReply(handler, {.serial_number = kSerialNumber});
+  auto [error, state_case] = handler->GetNextStateCase(state);
+
+  EXPECT_EQ(error, RMAD_ERROR_OK);
+  EXPECT_EQ(state_case, RmadState::StateCase::kUpdateRoFirmware);
+  EXPECT_EQ(serial_number_set_, "TESTSERIALNUMBER");
+  EXPECT_EQ(handler->GetState().update_device_info().serial_number(),
+            "TESTSERIALNUMBER");
 }
 
 // |GetNextStateCase| fails with invalid input fields or write errors.

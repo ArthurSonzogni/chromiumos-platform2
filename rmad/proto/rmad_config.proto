@@ -25,4 +25,7 @@ message RmadConfig {
   // Whether or not to update firmware using the secondary firmware updater
   // binary (/usr/sbin/chromeos-firmwareupdate-rma) for RMA flows (b/322326332).
   optional bool use_secondary_firmware_updater = 7;
+
+  // Whether or not to force serial number to uppercase.
+  optional bool force_uppercase_serial_number = 8;
 }

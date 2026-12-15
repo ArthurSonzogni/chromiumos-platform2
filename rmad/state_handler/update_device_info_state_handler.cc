@@ -326,6 +326,7 @@ RmadErrorCode UpdateDeviceInfoStateHandler::InitializeState() {
   SetFieldModifiabilities(update_dev_info.get());
   SetCustomizedSnName(update_dev_info.get());
   SetGoogleSkuVisibility(update_dev_info.get());
+  SetForceUppercaseSerialNumber(update_dev_info.get());
 
   state_.set_allocated_update_device_info(update_dev_info.release());
   return RMAD_ERROR_OK;
@@ -443,6 +444,10 @@ UpdateDeviceInfoStateHandler::GetNextStateCase(const RmadState& state) {
   }
 
   state_ = state;
+  if (ShouldForceUppercaseSerialNumber()) {
+    state_.mutable_update_device_info()->set_serial_number(
+        base::ToUpperASCII(state.update_device_info().serial_number()));
+  }
 
   return NextStateCaseWrapper(RmadState::StateCase::kUpdateRoFirmware);
 }
@@ -555,8 +560,12 @@ bool UpdateDeviceInfoStateHandler::VerifyReadOnly(
 
 bool UpdateDeviceInfoStateHandler::WriteDeviceInfo(
     const UpdateDeviceInfoState& device_info) {
-  if (device_info.serial_number() != device_info.original_serial_number() &&
-      !vpd_utils_->SetSerialNumber(device_info.serial_number())) {
+  std::string serial_number = device_info.serial_number();
+  if (ShouldForceUppercaseSerialNumber()) {
+    serial_number = base::ToUpperASCII(serial_number);
+  }
+  if (serial_number != device_info.original_serial_number() &&
+      !vpd_utils_->SetSerialNumber(serial_number)) {
     LOG(ERROR) << "Failed to save |serial number| to vpd cache.";
     return false;
   }
@@ -699,6 +708,12 @@ bool UpdateDeviceInfoStateHandler::IsSpareMlb() const {
   return json_store_->GetValue(kSpareMlb, &spare_mlb) && spare_mlb;
 }
 
+bool UpdateDeviceInfoStateHandler::ShouldForceUppercaseSerialNumber() const {
+  auto rmad_config = rmad_config_utils_->GetConfig();
+  return rmad_config.has_value() &&
+         rmad_config->force_uppercase_serial_number();
+}
+
 void UpdateDeviceInfoStateHandler::SetFieldModifiabilities(
     UpdateDeviceInfoState* update_dev_info) {
   // All the input fields are modifiable by default.
@@ -751,6 +766,13 @@ void UpdateDeviceInfoStateHandler::SetGoogleSkuVisibility(
   // The Google SKU in SKU dropdown is by default visible.
   update_dev_info->set_hide_google_sku(rmad_config.has_value() &&
                                        rmad_config->hide_google_sku());
+}
+
+void UpdateDeviceInfoStateHandler::SetForceUppercaseSerialNumber(
+    UpdateDeviceInfoState* update_dev_info) {
+  // Serial number is case-sensitive by default.
+  update_dev_info->set_force_uppercase_serial_number(
+      ShouldForceUppercaseSerialNumber());
 }
 
 }  // namespace rmad

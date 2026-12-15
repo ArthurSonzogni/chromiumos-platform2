@@ -490,6 +490,8 @@ message UpdateDeviceInfoState {
   string customized_serial_number_naming = 501;
   // Whether or not to hide Google SKU.
   bool hide_google_sku = 502;
+  // Whether or not to force serial number to uppercase.
+  bool force_uppercase_serial_number = 503;
 }
 
 // Calibration Component and status used in all calibration-related

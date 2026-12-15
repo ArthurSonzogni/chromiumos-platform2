@@ -72,9 +72,11 @@ class UpdateDeviceInfoStateHandler : public BaseStateHandler {
   std::optional<std::unordered_map<uint32_t, std::string>>
   GetSkuDescriptionOverrides() const;
   bool IsSpareMlb() const;
+  bool ShouldForceUppercaseSerialNumber() const;
   void SetFieldModifiabilities(UpdateDeviceInfoState* update_dev_info);
   void SetCustomizedSnName(UpdateDeviceInfoState* update_dev_info);
   void SetGoogleSkuVisibility(UpdateDeviceInfoState* update_dev_info);
+  void SetForceUppercaseSerialNumber(UpdateDeviceInfoState* update_dev_info);
 
   RmadCrosConfig rmad_cros_config_;
 
