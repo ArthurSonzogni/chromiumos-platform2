@@ -107,13 +107,13 @@ class FlashTaskTest : public ::testing::Test {
     modem_flasher_ = modem_flasher.get();
 
     async_modem_flasher_ =
-        base::MakeRefCounted<AsyncModemFlasher>(std::move(modem_flasher));
+        std::make_unique<AsyncModemFlasher>(std::move(modem_flasher));
   }
 
   std::unique_ptr<FlashTask> CreateFlashTask() {
     return std::make_unique<FlashTask>(delegate_.get(), journal_.get(),
                                        notification_mgr_.get(), metrics_.get(),
-                                       bus_, async_modem_flasher_);
+                                       bus_, async_modem_flasher_.get());
   }
 
  protected:
@@ -186,7 +186,7 @@ class FlashTaskTest : public ::testing::Test {
   scoped_refptr<dbus::MockObjectProxy> job_object_proxy_;
 
   MockModemFlasher* modem_flasher_;
-  scoped_refptr<AsyncModemFlasher> async_modem_flasher_;
+  std::unique_ptr<AsyncModemFlasher> async_modem_flasher_;
 };
 
 TEST_F(FlashTaskTest, ModemIsBlocked) {

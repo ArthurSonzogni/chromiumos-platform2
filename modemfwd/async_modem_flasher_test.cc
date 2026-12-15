@@ -4,15 +4,21 @@
 
 #include "modemfwd/async_modem_flasher.h"
 
+#include <atomic>
 #include <memory>
 #include <optional>
+#include <string>
 #include <utility>
 
 #include <base/functional/bind.h>
 #include <base/location.h>
 #include <base/memory/scoped_refptr.h>
 #include <base/run_loop.h>
+#include <base/synchronization/waitable_event.h>
+#include <base/test/bind.h>
 #include <base/test/task_environment.h>
+#include <base/threading/platform_thread.h>
+#include <base/time/time.h>
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
@@ -37,15 +43,14 @@ class AsyncModemFlasherTest : public ::testing::Test {
     auto flasher = std::make_unique<MockModemFlasher>();
     modem_flasher_ = flasher.get();
 
-    async_flasher_ =
-        base::MakeRefCounted<AsyncModemFlasher>(std::move(flasher));
+    async_flasher_ = std::make_unique<AsyncModemFlasher>(std::move(flasher));
   }
 
  protected:
   base::test::TaskEnvironment task_environment_;
 
   MockModemFlasher* modem_flasher_;
-  scoped_refptr<AsyncModemFlasher> async_flasher_;
+  std::unique_ptr<AsyncModemFlasher> async_flasher_;
 };
 
 TEST_F(AsyncModemFlasherTest, ShouldFlash) {
@@ -171,6 +176,52 @@ TEST_F(AsyncModemFlasherTest, RunFlashError) {
           },
           run_loop.QuitClosure()));
   run_loop.Run();
+}
+
+TEST_F(AsyncModemFlasherTest, DestroyWaitsForInFlightTask) {
+  base::WaitableEvent task_started;
+  std::atomic<bool> task_finished{false};
+  bool reply_called = false;
+  AsyncModemFlasher* raw_flasher = async_flasher_.get();
+
+  // Hold BuildFlashConfig in progress on the background worker thread until
+  // ~AsyncModemFlasher() sets |stopping_|, guaranteeing teardown happens
+  // mid-task without relying on a fixed sleep window.
+  EXPECT_CALL(*modem_flasher_, BuildFlashConfig(_, _, _))
+      .WillOnce([&](Modem*, std::optional<std::string>, brillo::ErrorPtr*) {
+        task_started.Signal();
+        while (!raw_flasher->IsStoppingForTesting()) {
+          base::PlatformThread::Sleep(base::Milliseconds(1));
+        }
+        task_finished = true;
+        return std::make_unique<FlashConfig>();
+      });
+  // A second task queued behind it should be skipped once teardown begins.
+  EXPECT_CALL(*modem_flasher_, ShouldFlash(_, _)).Times(0);
+
+  // Kick off BuildFlashConfig on the background thread and queue ShouldFlash
+  // behind it. Neither reply should run after |async_flasher_| is destroyed.
+  async_flasher_->BuildFlashConfig(
+      nullptr, std::nullopt,
+      base::BindLambdaForTesting(
+          [&](std::unique_ptr<FlashConfig>, brillo::ErrorPtr) {
+            reply_called = true;
+          }));
+  async_flasher_->ShouldFlash(
+      nullptr, base::BindLambdaForTesting(
+                   [&](bool, brillo::ErrorPtr) { reply_called = true; }));
+
+  // Wait until the worker is actively executing, then destroy |async_flasher_|
+  // on the main thread (simulating Daemon teardown).
+  task_started.Wait();
+  async_flasher_.reset();
+  modem_flasher_ = nullptr;
+  EXPECT_TRUE(task_finished);
+
+  // Drain any replies posted to the main thread; they must be ignored since
+  // |async_flasher_| has already been destroyed.
+  base::RunLoop().RunUntilIdle();
+  EXPECT_FALSE(reply_called);
 }
 
 }  // namespace modemfwd

@@ -164,6 +164,12 @@ Daemon::Daemon(const std::string& journal_file,
       fw_manifest_dir_path_(firmware_directory),
       weak_ptr_factory_(this) {}
 
+Daemon::~Daemon() {
+  // Fallback cleanup if destroyed without OnShutdown() running.
+  tasks_.clear();
+  async_modem_flasher_.reset();
+}
+
 int Daemon::OnInit() {
   int exit_code = brillo::DBusServiceDaemon::OnInit();
   if (exit_code != EX_OK) {
@@ -239,6 +245,20 @@ int Daemon::OnInit() {
   }
 
   return SetupFirmwareDirectory();
+}
+
+void Daemon::OnShutdown(int* exit_code) {
+  // Stop tasks and join the async-flasher thread before Run()'s message-loop
+  // drain so queued replies (e.g., InhibitMode and UpstartJobController
+  // cleanup) are destroyed while bus_ is still alive, and no new flash stages
+  // start after SIGTERM.
+  weak_ptr_factory_.InvalidateWeakPtrs();
+  power_off_timers_.clear();
+  suspend_checker_.reset();
+  modem_tracker_.reset();
+  tasks_.clear();
+  async_modem_flasher_.reset();
+  brillo::DBusServiceDaemon::OnShutdown(exit_code);
 }
 
 int Daemon::SetupFirmwareDirectory() {
@@ -322,7 +342,7 @@ void Daemon::CompleteInitialization() {
   auto modem_flasher = CreateModemFlasher(fw_manifest_directory_.get(),
                                           modems_seen_since_oobe_prefs_.get());
   async_modem_flasher_ =
-      base::MakeRefCounted<AsyncModemFlasher>(std::move(modem_flasher));
+      std::make_unique<AsyncModemFlasher>(std::move(modem_flasher));
 
   modem_tracker_ = std::make_unique<modemfwd::ModemTracker>(
       bus_,
@@ -526,9 +546,9 @@ void Daemon::OnModemCarrierIdReady(
 void Daemon::DoFlash(const std::string& device_id,
                      const std::string& equipment_id) {
   brillo::ErrorPtr err;
-  auto flash_task =
-      std::make_unique<FlashTask>(this, journal_.get(), notification_mgr_.get(),
-                                  metrics_.get(), bus_, async_modem_flasher_);
+  auto flash_task = std::make_unique<FlashTask>(
+      this, journal_.get(), notification_mgr_.get(), metrics_.get(), bus_,
+      async_modem_flasher_.get());
   FlashTask* weak_task = flash_task.get();
 
   AddTask(std::move(flash_task));
@@ -555,6 +575,12 @@ void Daemon::ForceFlashForTesting(
     const std::string& variant,
     bool use_modems_fw_info,
     base::OnceCallback<void(const brillo::ErrorPtr&)> callback) {
+  if (!async_modem_flasher_ || !suspend_checker_) {
+    std::move(callback).Run(Error::Create(FROM_HERE, kErrorResultFailure,
+                                          "Modemfwd is not ready to flash"));
+    return;
+  }
+
   // Just drop the request if we're suspending. Users can manually retry the
   // force-flash after the device has resumed.
   if (suspend_checker_->IsSuspendAnnounced()) {
@@ -580,9 +606,9 @@ void Daemon::ForceFlashForTesting(
   fw_manifest_directory_->OverrideVariantForTesting(variant);
 
   brillo::ErrorPtr err;
-  auto flash_task =
-      std::make_unique<FlashTask>(this, journal_.get(), notification_mgr_.get(),
-                                  metrics_.get(), bus_, async_modem_flasher_);
+  auto flash_task = std::make_unique<FlashTask>(
+      this, journal_.get(), notification_mgr_.get(), metrics_.get(), bus_,
+      async_modem_flasher_.get());
   FlashTask* flash_task_ptr = flash_task.get();
   AddTask(std::move(flash_task));
 

@@ -12,6 +12,7 @@
 
 #include <base/functional/callback.h>
 #include <base/memory/weak_ptr.h>
+#include <base/synchronization/atomic_flag.h>
 #include <base/threading/thread.h>
 #include <base/time/time.h>
 
@@ -21,9 +22,12 @@ namespace modemfwd {
 
 // AsyncModemFlasher runs ModemFlasher functions on a separate thread
 // to avoid blocking the main thread.
-class AsyncModemFlasher : public base::RefCountedThreadSafe<AsyncModemFlasher> {
+class AsyncModemFlasher {
  public:
   explicit AsyncModemFlasher(std::unique_ptr<ModemFlasher> flasher);
+  AsyncModemFlasher(const AsyncModemFlasher&) = delete;
+  AsyncModemFlasher& operator=(const AsyncModemFlasher&) = delete;
+  ~AsyncModemFlasher();
 
   void ShouldFlash(scoped_refptr<Modem> modem,
                    base::OnceCallback<void(bool, brillo::ErrorPtr)> callback);
@@ -37,10 +41,9 @@ class AsyncModemFlasher : public base::RefCountedThreadSafe<AsyncModemFlasher> {
       base::OnceCallback<void(bool, base::TimeDelta, brillo::ErrorPtr)>
           callback);
 
- private:
-  friend class base::RefCountedThreadSafe<AsyncModemFlasher>;
-  ~AsyncModemFlasher() = default;
+  bool IsStoppingForTesting() const { return stopping_.IsSet(); }
 
+ private:
   void ShouldFlashOnThread(
       scoped_refptr<Modem> modem,
       std::shared_ptr<std::pair<bool, brillo::ErrorPtr>> result);
@@ -70,8 +73,10 @@ class AsyncModemFlasher : public base::RefCountedThreadSafe<AsyncModemFlasher> {
       std::shared_ptr<std::tuple<bool, base::TimeDelta, brillo::ErrorPtr>>
           result);
 
-  base::Thread thread_;
   std::unique_ptr<ModemFlasher> flasher_;
+  base::AtomicFlag stopping_;
+  base::Thread thread_;
+  base::WeakPtrFactory<AsyncModemFlasher> weak_ptr_factory_{this};
 };
 
 }  // namespace modemfwd

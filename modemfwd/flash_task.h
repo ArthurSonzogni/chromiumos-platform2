@@ -37,7 +37,7 @@ class FlashTask : public Task {
             NotificationManager* notification_mgr,
             Metrics* metrics,
             scoped_refptr<dbus::Bus> bus,
-            scoped_refptr<AsyncModemFlasher> modem_flasher);
+            AsyncModemFlasher* modem_flasher);
   virtual ~FlashTask() = default;
 
   void Start(scoped_refptr<Modem> modem, const Options& options);
@@ -90,7 +90,7 @@ class FlashTask : public Task {
   Metrics* metrics_;
 
   scoped_refptr<dbus::Bus> bus_;
-  scoped_refptr<AsyncModemFlasher> modem_flasher_;
+  AsyncModemFlasher* modem_flasher_;  // Owned by Daemon
 
   base::WeakPtrFactory<FlashTask> weak_ptr_factory_{this};
 };

@@ -12,8 +12,15 @@
 namespace modemfwd {
 
 AsyncModemFlasher::AsyncModemFlasher(std::unique_ptr<ModemFlasher> flasher)
-    : thread_("async-flasher"), flasher_(std::move(flasher)) {
+    : flasher_(std::move(flasher)), thread_("async-flasher") {
   CHECK(thread_.Start());
+}
+
+AsyncModemFlasher::~AsyncModemFlasher() {
+  weak_ptr_factory_.InvalidateWeakPtrs();
+  stopping_.Set();
+  thread_.Stop();
+  flasher_.reset();
 }
 
 void AsyncModemFlasher::ShouldFlash(
@@ -22,10 +29,11 @@ void AsyncModemFlasher::ShouldFlash(
   auto result = std::make_shared<std::pair<bool, brillo::ErrorPtr>>();
   thread_.task_runner()->PostTaskAndReply(
       FROM_HERE,
-      base::BindOnce(&AsyncModemFlasher::ShouldFlashOnThread, this, modem,
-                     result),
-      base::BindOnce(&AsyncModemFlasher::OnShouldFlashResult, this,
-                     std::move(callback), result));
+      base::BindOnce(&AsyncModemFlasher::ShouldFlashOnThread,
+                     base::Unretained(this), modem, result),
+      base::BindOnce(&AsyncModemFlasher::OnShouldFlashResult,
+                     weak_ptr_factory_.GetWeakPtr(), std::move(callback),
+                     result));
 }
 
 void AsyncModemFlasher::BuildFlashConfig(
@@ -37,10 +45,12 @@ void AsyncModemFlasher::BuildFlashConfig(
       std::pair<std::unique_ptr<FlashConfig>, brillo::ErrorPtr>>();
   thread_.task_runner()->PostTaskAndReply(
       FROM_HERE,
-      base::BindOnce(&AsyncModemFlasher::BuildFlashConfigOnThread, this, modem,
-                     carrier_override_uuid, result),
-      base::BindOnce(&AsyncModemFlasher::OnBuildFlashConfigResult, this,
-                     std::move(callback), result));
+      base::BindOnce(&AsyncModemFlasher::BuildFlashConfigOnThread,
+                     base::Unretained(this), modem, carrier_override_uuid,
+                     result),
+      base::BindOnce(&AsyncModemFlasher::OnBuildFlashConfigResult,
+                     weak_ptr_factory_.GetWeakPtr(), std::move(callback),
+                     result));
 }
 
 void AsyncModemFlasher::RunFlash(
@@ -53,16 +63,21 @@ void AsyncModemFlasher::RunFlash(
       std::make_shared<std::tuple<bool, base::TimeDelta, brillo::ErrorPtr>>();
   thread_.task_runner()->PostTaskAndReply(
       FROM_HERE,
-      base::BindOnce(&AsyncModemFlasher::RunFlashOnThread, this, modem,
-                     std::move(flash_cfg), result),
-      base::BindOnce(&AsyncModemFlasher::OnRunFlashResult, this,
-                     std::move(callback), result));
+      base::BindOnce(&AsyncModemFlasher::RunFlashOnThread,
+                     base::Unretained(this), modem, std::move(flash_cfg),
+                     result),
+      base::BindOnce(&AsyncModemFlasher::OnRunFlashResult,
+                     weak_ptr_factory_.GetWeakPtr(), std::move(callback),
+                     result));
 }
 
 void AsyncModemFlasher::ShouldFlashOnThread(
     scoped_refptr<Modem> modem,
     std::shared_ptr<std::pair<bool, brillo::ErrorPtr>> result) {
   CHECK(thread_.task_runner()->RunsTasksInCurrentSequence());
+  if (stopping_.IsSet()) {
+    return;
+  }
   result->first = flasher_->ShouldFlash(modem.get(), &result->second);
 }
 
@@ -79,6 +94,9 @@ void AsyncModemFlasher::BuildFlashConfigOnThread(
     std::shared_ptr<std::pair<std::unique_ptr<FlashConfig>, brillo::ErrorPtr>>
         result) {
   CHECK(thread_.task_runner()->RunsTasksInCurrentSequence());
+  if (stopping_.IsSet()) {
+    return;
+  }
   result->first = flasher_->BuildFlashConfig(modem.get(), carrier_override_uuid,
                                              &result->second);
 }
@@ -98,6 +116,9 @@ void AsyncModemFlasher::RunFlashOnThread(
     std::shared_ptr<std::tuple<bool, base::TimeDelta, brillo::ErrorPtr>>
         result) {
   CHECK(thread_.task_runner()->RunsTasksInCurrentSequence());
+  if (stopping_.IsSet()) {
+    return;
+  }
   std::get<0>(*result) = flasher_->RunFlash(
       modem.get(), *flash_cfg, &std::get<1>(*result), &std::get<2>(*result));
 }

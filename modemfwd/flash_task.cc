@@ -66,7 +66,7 @@ FlashTask::FlashTask(Delegate* delegate,
                      NotificationManager* notification_mgr,
                      Metrics* metrics,
                      scoped_refptr<dbus::Bus> bus,
-                     scoped_refptr<AsyncModemFlasher> modem_flasher)
+                     AsyncModemFlasher* modem_flasher)
     : Task(delegate,
            "flash-" + std::to_string(++num_flash_tasks_),
            kTaskTypeFlash),

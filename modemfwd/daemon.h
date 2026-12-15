@@ -70,7 +70,7 @@ class Daemon : public brillo::DBusServiceDaemon, public Delegate {
   Daemon(const Daemon&) = delete;
   Daemon& operator=(const Daemon&) = delete;
 
-  ~Daemon() override = default;
+  ~Daemon() override;
 
   // Delegate overrides.
   void TaskUpdated(Task* task) override;
@@ -95,6 +95,7 @@ class Daemon : public brillo::DBusServiceDaemon, public Delegate {
  protected:
   // brillo::Daemon overrides.
   int OnInit() override;
+  void OnShutdown(int* exit_code) override;
 
   // brillo::DBusServiceDaemon overrides.
   void RegisterDBusObjectsAsync(
@@ -182,7 +183,7 @@ class Daemon : public brillo::DBusServiceDaemon, public Delegate {
 
   std::unique_ptr<ModemTracker> modem_tracker_;
   std::unique_ptr<ModemFlasher> modem_flasher_;
-  scoped_refptr<AsyncModemFlasher> async_modem_flasher_;
+  std::unique_ptr<AsyncModemFlasher> async_modem_flasher_;
   std::unique_ptr<NotificationManager> notification_mgr_;
   std::unique_ptr<SuspendChecker> suspend_checker_;
 
