@@ -21,6 +21,7 @@
 #include "power_manager/powerd/system/dbus_wrapper.h"
 #if USE_CELLULAR
 #include <shill/dbus-proxies.h>
+
 #include "shill/dbus/client/client.h"
 #endif
 
