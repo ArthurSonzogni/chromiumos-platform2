@@ -1635,3 +1635,35 @@ message GetBaguetteImageUrlResponse {
   string url = 1;
   string sha256 = 2;
 }
+
+// Request to mount a backup disk image read-only inside a running VM.
+// The backup file is passed out-of-band as a read-only file descriptor.
+message MountBackupRequest {
+  // Name of the target VM.
+  string vm_name = 1;
+
+  // The owner of the VM.
+  string owner_id = 2;
+}
+
+// Response sent for a MountBackup call.
+message MountBackupResponse {
+  // Whether the backup was mounted successfully.
+  bool success = 1;
+
+  // The failure reason if mounting failed.
+  string failure_reason = 2;
+
+  // Guest mount paths where backup contents are accessible (e.g.
+  // "/mnt/backup/penguin" or "/mnt/backup").
+  repeated string mount_paths = 3;
+}
+
+// Request to unmount the currently mounted backup from a running VM.
+message UnmountBackupRequest {
+  // Name of the target VM.
+  string vm_name = 1;
+
+  // The owner of the VM.
+  string owner_id = 2;
+}
