@@ -259,6 +259,14 @@ class Resolver {
   patchpanel::DnsResponse ConstructServFailResponse(
       const base::span<const char>& query);
 
+  // Returns whether |qname| (in RFC 1035 wire format) is a local-only domain
+  // (such as *.linux.test) that must never be forwarded to upstream DNS
+  // servers. Registered Crostini container hostnames under *.linux.test
+  // resolve locally via /etc/hosts and are treated as trustworthy origins by
+  // Chrome, so forwarding unresolved queries upstream risks leaking local
+  // hostnames and allowing external DNS spoofing (b/596051715).
+  static bool IsLocalOnlyDomain(std::string_view qname);
+
   // Returns whether or not a DNS response has NXDOMAIN rcode. Return false if
   // the DNS response is invalid.
   bool IsNXDOMAIN(const base::span<const unsigned char>& resp);

@@ -7,6 +7,7 @@
 #include <sys/socket.h>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <memory>
 #include <optional>
@@ -60,6 +61,14 @@ constexpr char kDNSQueryGstatic[] =
     "\x00\x00\x01\x20\x00\x01\x00\x00\x00\x00\x00\x01\x03\x77\x77\x77"
     "\x07\x67\x73\x74\x61\x74\x69\x63\x03\x63\x6f\x6d\x00\x00\x01\x00"
     "\x01\x00\x00\x29\x10\x00\x00\x00\x00\x00\x00";
+
+// Wire-format DNS domain suffixes reserved for local resolution (b/596051715).
+// Any subdomain matching one of these suffixes is rejected locally with
+// NXDOMAIN instead of being forwarded upstream.
+using std::string_view_literals::operator""sv;
+constexpr std::array<std::string_view, 1> kLocalOnlyDomainSuffixes = {
+    "\x05linux\x04test\x00"sv,
+};
 
 // Get the time to wait until the next probe.
 static base::TimeDelta GetTimeUntilProbe(int num_attempts) {
@@ -142,6 +151,31 @@ Metrics::QueryError CurlCodeMetric(int code) {
 int NextId() {
   static int next_id = 1;
   return next_id++;
+}
+
+bool ParseQuery(const base::span<const uint8_t>& query,
+                std::optional<patchpanel::DnsQuery>* out_query) {
+  out_query->reset();
+  if (query.empty() || query.size() > dns_proxy::kMaxDNSBufSize) {
+    return false;
+  }
+  scoped_refptr<patchpanel::IOBufferWithSize> buf =
+      base::MakeRefCounted<patchpanel::IOBufferWithSize>(query.size());
+  memcpy(buf->data(), query.data(), query.size());
+  out_query->emplace(std::move(buf));
+  if (!(*out_query)->Parse(query.size())) {
+    out_query->reset();
+    return false;
+  }
+  return true;
+}
+
+patchpanel::DnsResponse ConstructErrorResponse(
+    const std::optional<patchpanel::DnsQuery>& dns_query, uint8_t rcode) {
+  uint16_t query_id = dns_query.has_value() ? dns_query->id() : 0;
+  return patchpanel::DnsResponse(query_id, /*is_authoritative=*/false,
+                                 /*answers=*/{}, /*authority_records=*/{},
+                                 /*additional_records=*/{}, dns_query, rcode);
 }
 
 }  // namespace
@@ -892,15 +926,8 @@ void Resolver::HandleDNSQuery(std::unique_ptr<SocketFd> sock_fd) {
 }
 
 bool Resolver::ValidateQuery(const base::span<const uint8_t>& query) {
-  // Construct a DNS query from the message buffer.
   std::optional<patchpanel::DnsQuery> dns_query;
-  if (query.size() > 0 && query.size() <= dns_proxy::kMaxDNSBufSize) {
-    scoped_refptr<patchpanel::IOBufferWithSize> buf =
-        base::MakeRefCounted<patchpanel::IOBufferWithSize>(query.size());
-    memcpy(buf->data(), query.data(), query.size());
-    dns_query = patchpanel::DnsQuery(buf);
-  }
-  return dns_query.has_value() && dns_query->Parse(query.size());
+  return ParseQuery(query, &dns_query);
 }
 
 void Resolver::CommitQuery(std::unique_ptr<SocketFd> sock_fd) {
@@ -908,17 +935,29 @@ void Resolver::CommitQuery(std::unique_ptr<SocketFd> sock_fd) {
       reinterpret_cast<const uint8_t*>(sock_fd->get_message()),
       sock_fd->get_length());
 
-  // Reply with FORMERR if the query is invalid.
-  if (!disable_query_validation_ && !ValidateQuery(query)) {
+  std::optional<patchpanel::DnsQuery> dns_query;
+  const bool valid_query = ParseQuery(query, &dns_query);
+
+  // |disable_query_validation_| is test-only; in production, invalid queries
+  // always fail ParseQuery() and return FORMERR here before reaching the
+  // local-only domain check below.
+  std::optional<patchpanel::DnsResponse> error_response;
+  if (!disable_query_validation_ && !valid_query) {
     LOG(WARNING) << "Invalid DNS query";
-    patchpanel::DnsResponse response(/*id=*/0, /*is_authoritative=*/false,
-                                     /*answers=*/{}, /*authority_records=*/{},
-                                     /*additional_records=*/{}, /*query=*/{},
-                                     patchpanel::dns_protocol::kRcodeFORMERR);
+    error_response = ConstructErrorResponse(
+        std::nullopt, patchpanel::dns_protocol::kRcodeFORMERR);
+  } else if (dns_query.has_value() && IsLocalOnlyDomain(dns_query->qname())) {
+    // Never forward local-only *.linux.test queries upstream. Registered
+    // Crostini container hostnames resolve locally via /etc/hosts; return
+    // NXDOMAIN for any unresolved query reaching dns-proxy.
+    error_response = ConstructErrorResponse(
+        dns_query, patchpanel::dns_protocol::kRcodeNXDOMAIN);
+  }
+  if (error_response.has_value()) {
     ReplyDNS(sock_fd->weak_factory.GetWeakPtr(),
-             base::span<unsigned char>(
-                 reinterpret_cast<unsigned char*>(response.io_buffer()->data()),
-                 response.io_buffer_size()));
+             base::span<unsigned char>(reinterpret_cast<unsigned char*>(
+                                           error_response->io_buffer()->data()),
+                                       error_response->io_buffer_size()));
     return;
   }
 
@@ -1221,29 +1260,46 @@ std::optional<std::string> Resolver::GetDNSQuestionName(
 
 patchpanel::DnsResponse Resolver::ConstructServFailResponse(
     const base::span<const char>& query) {
-  // Construct a DNS query from the message buffer.
   std::optional<patchpanel::DnsQuery> dns_query;
-  if (query.size() > 0 && query.size() <= dns_proxy::kMaxDNSBufSize) {
-    scoped_refptr<patchpanel::IOBufferWithSize> buf =
-        base::MakeRefCounted<patchpanel::IOBufferWithSize>(query.size());
-    memcpy(buf->data(), query.data(), query.size());
-    dns_query = patchpanel::DnsQuery(buf);
-  }
+  ParseQuery(base::as_bytes(query), &dns_query);
+  return ConstructErrorResponse(dns_query,
+                                patchpanel::dns_protocol::kRcodeSERVFAIL);
+}
 
-  // Set the query id as 0 if the query is invalid.
-  uint16_t query_id = 0;
-  if (dns_query.has_value() && dns_query->Parse(query.size())) {
-    query_id = dns_query->id();
-  } else {
-    dns_query.reset();
-  }
+// static
+bool Resolver::IsLocalOnlyDomain(std::string_view qname) {
+  for (std::string_view suffix : kLocalOnlyDomainSuffixes) {
+    // At least one non-empty label (1 length byte + >=1 octet) must precede
+    // |suffix|. Checking |suffix| from the end rejects non-matching domains in
+    // O(1) without walking prefix labels.
+    if (qname.size() < suffix.size() + 2 ||
+        !base::EqualsCaseInsensitiveASCII(
+            qname.substr(qname.size() - suffix.size()), suffix)) {
+      continue;
+    }
 
-  // Returns RCODE SERVFAIL response corresponding to the query.
-  patchpanel::DnsResponse response(query_id, false /* is_authoritative */,
-                                   {} /* answers */, {} /* authority_records */,
-                                   {} /* additional_records */, dns_query,
-                                   patchpanel::dns_protocol::kRcodeSERVFAIL);
-  return response;
+    // Verify prefix label boundaries land cleanly at |prefix_len| so an
+    // invalid wire encoding or embedded suffix bytes inside a label cannot
+    // false-match.
+    const size_t prefix_len = qname.size() - suffix.size();
+    size_t offset = 0;
+    bool valid_prefix = true;
+    while (offset < prefix_len) {
+      const uint8_t label_len = static_cast<uint8_t>(qname[offset]);
+      ++offset;
+      if (label_len == 0 ||
+          (label_len & patchpanel::dns_protocol::kLabelMask) != 0 ||
+          label_len > prefix_len - offset) {
+        valid_prefix = false;
+        break;
+      }
+      offset += label_len;
+    }
+    if (valid_prefix) {
+      return true;
+    }
+  }
+  return false;
 }
 
 void Resolver::SetProbingEnabled(bool enable_probe) {

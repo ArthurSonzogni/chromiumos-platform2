@@ -4,15 +4,25 @@
 
 #include "dns-proxy/resolver.h"
 
+#include <arpa/inet.h>
+#include <sys/socket.h>
+
+#include <cstring>
 #include <memory>
+#include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
 #include <base/files/scoped_file.h>
 #include <base/functional/callback.h>
+#include <base/memory/ref_counted.h>
 #include <base/test/task_environment.h>
 #include <base/time/time.h>
 #include <chromeos/net-base/mock_socket.h>
+#include <chromeos/patchpanel/dns/dns_protocol.h>
+#include <chromeos/patchpanel/dns/dns_query.h>
+#include <chromeos/patchpanel/dns/io_buffer.h>
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
@@ -86,6 +96,55 @@ class MockAresClient : public AresClient {
                     std::string_view,
                     int type));
 };
+
+std::string EncodeWireDomain(std::string_view domain) {
+  std::string out;
+  size_t pos = 0;
+  while (pos < domain.size()) {
+    size_t dot = domain.find('.', pos);
+    if (dot == std::string_view::npos) {
+      dot = domain.size();
+    }
+    size_t label_len = dot - pos;
+    out.push_back(static_cast<char>(label_len));
+    out.append(domain.substr(pos, label_len));
+    pos = dot + 1;
+  }
+  out.push_back('\0');
+  return out;
+}
+
+std::vector<uint8_t> BuildDnsQuery(
+    uint16_t id,
+    std::string_view domain,
+    uint16_t qtype = patchpanel::dns_protocol::kTypeA) {
+  std::vector<uint8_t> pkt;
+  // Header: ID, flags (RD=1), QDCOUNT=1, AN/NS/AR=0.
+  pkt.push_back(static_cast<uint8_t>((id >> 8) & 0xff));
+  pkt.push_back(static_cast<uint8_t>(id & 0xff));
+  pkt.push_back(0x01);
+  pkt.push_back(0x00);
+  pkt.push_back(0x00);
+  pkt.push_back(0x01);
+  for (int i = 0; i < 6; ++i) {
+    pkt.push_back(0x00);
+  }
+  std::string qname = EncodeWireDomain(domain);
+  pkt.insert(pkt.end(), qname.begin(), qname.end());
+  pkt.push_back(static_cast<uint8_t>((qtype >> 8) & 0xff));
+  pkt.push_back(static_cast<uint8_t>(qtype & 0xff));
+  pkt.push_back(0x00);
+  pkt.push_back(0x01);  // IN class
+  return pkt;
+}
+
+patchpanel::DnsQuery ParseBuiltQuery(const std::vector<uint8_t>& pkt) {
+  auto buf = base::MakeRefCounted<patchpanel::IOBufferWithSize>(pkt.size());
+  memcpy(buf->data(), pkt.data(), pkt.size());
+  patchpanel::DnsQuery query(std::move(buf));
+  EXPECT_TRUE(query.Parse(pkt.size()));
+  return query;
+}
 
 }  // namespace
 
@@ -1105,5 +1164,160 @@ TEST_F(ResolverTest, ValidateQuery_QueryTooLong) {
       '\x00', '\x00', '\x01', '\x00', '\x01'};
   EXPECT_FALSE(resolver_->ValidateQuery(
       base::span<const uint8_t>(kDnsQuery, sizeof(kDnsQuery))));
+}
+
+TEST_F(ResolverTest, IsLocalOnlyDomain) {
+  using std::string_literals::operator""s;
+  using std::string_view_literals::operator""sv;
+
+  EXPECT_TRUE(
+      Resolver::IsLocalOnlyDomain(EncodeWireDomain("penguin.linux.test")));
+  EXPECT_TRUE(Resolver::IsLocalOnlyDomain(EncodeWireDomain("a.linux.test")));
+  EXPECT_TRUE(
+      Resolver::IsLocalOnlyDomain(EncodeWireDomain("a.b.penguin.linux.test")));
+  EXPECT_TRUE(
+      Resolver::IsLocalOnlyDomain(EncodeWireDomain("PENGUIN.LINUX.TEST")));
+  EXPECT_TRUE(Resolver::IsLocalOnlyDomain(EncodeWireDomain("Sub.LiNuX.TeSt")));
+  EXPECT_TRUE(Resolver::IsLocalOnlyDomain(
+      EncodeWireDomain("_http._tcp.penguin.linux.test")));
+  EXPECT_TRUE(Resolver::IsLocalOnlyDomain(
+      std::string(1, 63) + std::string(63, 'a') + "\x05linux\x04test\x00"s));
+
+  EXPECT_FALSE(Resolver::IsLocalOnlyDomain(EncodeWireDomain("linux.test")));
+  EXPECT_FALSE(Resolver::IsLocalOnlyDomain(EncodeWireDomain("notlinux.test")));
+  EXPECT_FALSE(
+      Resolver::IsLocalOnlyDomain(EncodeWireDomain("foo.notlinux.test")));
+  EXPECT_FALSE(
+      Resolver::IsLocalOnlyDomain(EncodeWireDomain("penguin.linux.test.com")));
+  EXPECT_FALSE(Resolver::IsLocalOnlyDomain(EncodeWireDomain("google.com")));
+  EXPECT_FALSE(Resolver::IsLocalOnlyDomain("\x00"sv));
+  EXPECT_FALSE(Resolver::IsLocalOnlyDomain(""));
+  EXPECT_FALSE(Resolver::IsLocalOnlyDomain("\x07peng"));
+  EXPECT_FALSE(Resolver::IsLocalOnlyDomain("\x03sub\x05linux\x04test"sv));
+  EXPECT_FALSE(Resolver::IsLocalOnlyDomain("\xc0\x0c\x05linux\x04test\x00"sv));
+  EXPECT_FALSE(Resolver::IsLocalOnlyDomain(
+      std::string(1, 64) + std::string(64, 'a') + "\x05linux\x04test\x00"s));
+  EXPECT_FALSE(Resolver::IsLocalOnlyDomain("\x0dx\x05linux\x04test\x00"sv));
+  EXPECT_FALSE(
+      Resolver::IsLocalOnlyDomain("\x03sub\x00\x05linux\x04test\x00"sv));
+  EXPECT_FALSE(
+      Resolver::IsLocalOnlyDomain("\x07penguin\x05linux\x04test\x00\x01"sv));
+}
+
+TEST_F(ResolverTest, Resolve_LocalOnlyLinuxTestUDP) {
+  SetNameServers(kTestNameServers, /*validate=*/true);
+  SetDoHProviders(kTestDoHProviders, /*validate=*/true);
+
+  EXPECT_CALL(*ares_client_, Resolve(_, _, _, _, _)).Times(0);
+  EXPECT_CALL(*curl_client_, Resolve(_, _, _, _, _)).Times(0);
+
+  struct TestCase {
+    uint16_t id;
+    const char* domain;
+    uint16_t qtype;
+  };
+  const TestCase cases[] = {
+      {0x1111, "penguin.linux.test", patchpanel::dns_protocol::kTypeA},
+      {0x2222, "PENGUIN.LINUX.TEST", patchpanel::dns_protocol::kTypeAAAA},
+      {0x3333, "sub.penguin.linux.test", patchpanel::dns_protocol::kTypeHttps},
+      {0x4444, "_svc.penguin.linux.test", patchpanel::dns_protocol::kTypeSRV},
+  };
+
+  int fds[2];
+  ASSERT_EQ(socketpair(AF_UNIX, SOCK_DGRAM, 0, fds), 0);
+  base::ScopedFD server_fd(fds[0]);
+  base::ScopedFD client_fd(fds[1]);
+
+  for (const auto& tc : cases) {
+    std::vector<uint8_t> pkt = BuildDnsQuery(tc.id, tc.domain, tc.qtype);
+    patchpanel::DnsQuery dns_query = ParseBuiltQuery(pkt);
+
+    auto sock_fd =
+        std::make_unique<Resolver::SocketFd>(SOCK_DGRAM, server_fd.get());
+    sock_fd->socklen = 0;
+    ASSERT_LE(pkt.size(), sock_fd->buf.size());
+    memcpy(sock_fd->msg, pkt.data(), pkt.size());
+    sock_fd->len = pkt.size();
+
+    resolver_->HandleDNSQuery(std::move(sock_fd));
+
+    patchpanel::DnsResponse parsed;
+    ssize_t n = recv(client_fd.get(), parsed.io_buffer()->data(),
+                     parsed.io_buffer_size(), MSG_DONTWAIT);
+    ASSERT_GT(n, 0);
+    ASSERT_TRUE(parsed.InitParse(static_cast<size_t>(n), dns_query));
+    EXPECT_EQ(parsed.id(), tc.id);
+    EXPECT_EQ(parsed.rcode(), patchpanel::dns_protocol::kRcodeNXDOMAIN);
+    EXPECT_EQ(parsed.answer_count(), 0u);
+  }
+}
+
+TEST_F(ResolverTest, Resolve_LocalOnlyLinuxTestTCP) {
+  SetNameServers(kTestNameServers, /*validate=*/true);
+  SetDoHProviders(kTestDoHProviders, /*validate=*/true);
+
+  EXPECT_CALL(*ares_client_, Resolve(_, _, _, _, _)).Times(0);
+  EXPECT_CALL(*curl_client_, Resolve(_, _, _, _, _)).Times(0);
+
+  int fds[2];
+  ASSERT_EQ(socketpair(AF_UNIX, SOCK_STREAM, 0, fds), 0);
+  base::ScopedFD server_fd(fds[0]);
+  base::ScopedFD client_fd(fds[1]);
+
+  std::vector<uint8_t> pkt = BuildDnsQuery(/*id=*/0x5678, "penguin.linux.test");
+  patchpanel::DnsQuery dns_query = ParseBuiltQuery(pkt);
+  uint16_t tcp_len = htons(static_cast<uint16_t>(pkt.size()));
+
+  auto sock_fd =
+      std::make_unique<Resolver::SocketFd>(SOCK_STREAM, server_fd.get());
+  ASSERT_LE(sizeof(tcp_len) + pkt.size(),
+            sock_fd->buf.size() - kTCPBufferPaddingLength);
+  memcpy(sock_fd->msg, &tcp_len, sizeof(tcp_len));
+  memcpy(sock_fd->msg + sizeof(tcp_len), pkt.data(), pkt.size());
+  sock_fd->len = sizeof(tcp_len) + pkt.size();
+
+  resolver_->HandleDNSQuery(std::move(sock_fd));
+
+  uint16_t reply_len_net = 0;
+  ASSERT_EQ(recv(client_fd.get(), &reply_len_net, sizeof(reply_len_net),
+                 MSG_DONTWAIT),
+            static_cast<ssize_t>(sizeof(reply_len_net)));
+  size_t reply_len = ntohs(reply_len_net);
+  ASSERT_GT(reply_len, 0u);
+
+  patchpanel::DnsResponse parsed;
+  ASSERT_LE(reply_len, parsed.io_buffer_size());
+  ASSERT_EQ(recv(client_fd.get(), parsed.io_buffer()->data(), reply_len,
+                 MSG_DONTWAIT),
+            static_cast<ssize_t>(reply_len));
+  ASSERT_TRUE(parsed.InitParse(reply_len, dns_query));
+  EXPECT_EQ(parsed.id(), 0x5678);
+  EXPECT_EQ(parsed.rcode(), patchpanel::dns_protocol::kRcodeNXDOMAIN);
+  EXPECT_EQ(parsed.answer_count(), 0u);
+}
+
+TEST_F(ResolverTest, Resolve_NonLocalDomainsStillForwarded) {
+  SetNameServers(kTestNameServers, /*validate=*/true);
+  SetDoHProviders(kTestDoHProviders, /*validate=*/true);
+
+  const char* const domains[] = {
+      "linux.test",
+      "notlinux.test",
+      "penguin.linux.test.com",
+      "google.com",
+  };
+  EXPECT_CALL(*ares_client_, Resolve(_, _, _, _, _)).Times(0);
+  EXPECT_CALL(*curl_client_, Resolve(_, _, _, _, _))
+      .Times(std::size(domains) * kTestDoHProviders.size())
+      .WillRepeatedly(Return(true));
+
+  for (const char* domain : domains) {
+    std::vector<uint8_t> pkt = BuildDnsQuery(/*id=*/0x9999, domain);
+    auto sock_fd = std::make_unique<Resolver::SocketFd>(SOCK_DGRAM, /*fd=*/0);
+    ASSERT_LE(pkt.size(), sock_fd->buf.size());
+    memcpy(sock_fd->msg, pkt.data(), pkt.size());
+    sock_fd->len = pkt.size();
+    resolver_->HandleDNSQuery(std::move(sock_fd));
+  }
 }
 }  // namespace dns_proxy
