@@ -76,8 +76,10 @@ void LockboxCacheManager::InvokeLockboxCacheTool() {
 
 void LockboxCacheManager::RemoveNvramFile() {
   // DeleteFile() returns true even if the source path is absent, but throws an
-  // error that might be confusing. So we check the existence first.
-  if (base::PathExists(lockbox_nvram_file_path_) &&
+  // error that might be confusing. Check with Lstat() first so absent paths
+  // stay quiet while pre-existing files and dangling symlinks are unlinked.
+  base::stat_wrapper_t st = {};
+  if (base::File::Lstat(lockbox_nvram_file_path_, &st) == 0 &&
       !brillo::DeleteFile(lockbox_nvram_file_path_)) {
     LOG(ERROR) << "Failed to remove the nvram file!";
   }
@@ -126,6 +128,11 @@ MigrationStatus LockboxCacheManager::MigrateInstallAttributesIfNeeded() {
 #if USE_TPM_DYNAMIC
 
 void LockboxCacheManager::PopulateLockboxNvramFile() {
+  // Remove any pre-existing nvram file up front so stale or planted files
+  // cannot survive early returns or block tpm_manager_client's write under
+  // fs.protected_regular.
+  RemoveNvramFile();
+
   // Use tpm_manager to read the NV space.
   // Note: tpm_manager should be available at this stage.
 
@@ -191,10 +198,15 @@ void LockboxCacheManager::PopulateLockboxNvramFile() {
     return;
   }
 
-  if (tpm2_space_verified &&
-      output.find("NVRAM_RESULT_SUCCESS") == std::string::npos) {
-    LOG(WARNING) << "Failed to read lockbox nvram space: " << output;
-    RemoveNvramFile();
+  if (tpm2_space_verified) {
+    if (output.find("NVRAM_RESULT_SUCCESS") == std::string::npos) {
+      LOG(WARNING) << "Failed to read lockbox nvram space: " << output;
+      RemoveNvramFile();
+    } else if (base::GetFileSize(lockbox_nvram_file_path_).value_or(0) == 0) {
+      LOG(WARNING) << "Lockbox nvram file is missing or empty after "
+                      "read_space; removing it.";
+      RemoveNvramFile();
+    }
   }
 }
 
