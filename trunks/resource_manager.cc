@@ -462,7 +462,8 @@ TPM_RC ResourceManager::EnsureSessionIsLoaded(
     result = factory_.GetTpm()->FlushContextSync(session.handle, nullptr);
     // Only clean up the handle if we flushed the handle successfully or the
     // handle is not exist.
-    if (result == TPM_RC_SUCCESS || result == TPM_RC_HANDLE) {
+    if (result == TPM_RC_SUCCESS ||
+        GetFormatOneError(result) == TPM_RC_HANDLE) {
       CleanupFlushedHandle(session);
       continue;
     }
@@ -749,7 +750,7 @@ void ResourceManager::FlushSession(const MessageInfo& command_info) {
   TPM_RC result =
       factory_.GetTpm()->FlushContextSync(session_to_flush.handle, nullptr);
   // Ignore it case is the session already been flushed.
-  if (result != TPM_RC_SUCCESS && result != TPM_RC_HANDLE) {
+  if (result != TPM_RC_SUCCESS && GetFormatOneError(result) != TPM_RC_HANDLE) {
     LOG(WARNING) << "Failed to flush session: " << GetErrorString(result);
     return;
   }
@@ -1044,7 +1045,7 @@ std::string ResourceManager::ProcessFlushContext(
 
   // Cleanup the handle locally even if the TPM did not recognize it.
   if (response_info.code == TPM_RC_SUCCESS ||
-      response_info.code == TPM_RC_HANDLE) {
+      GetFormatOneError(response_info.code) == TPM_RC_HANDLE) {
     if (IsTransientObjectHandle(raw_handle)) {
       CleanupFlushedHandle(VirtualHandle(raw_handle));
     } else if (IsSessionHandle(raw_handle)) {

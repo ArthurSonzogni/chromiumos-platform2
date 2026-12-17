@@ -379,6 +379,31 @@ TEST_F(ResourceManagerTest, VirtualHandleCleanup) {
   EXPECT_EQ(response, actual_response);
 }
 
+TEST_F(ResourceManagerTest, VirtualHandleCleanupOnFormatOneHandleError) {
+  TPM_HANDLE tpm_handle = kArbitraryObjectHandle;
+  TPM_HANDLE virtual_handle = LoadHandle(tpm_handle);
+  std::string parameters;
+  Serialize_TPM_HANDLE(virtual_handle, &parameters);
+  std::string command = CreateCommand(TPM_CC_FlushContext, kNoHandles,
+                                      kNoAuthorization, parameters);
+  std::string expected_parameters;
+  Serialize_TPM_HANDLE(tpm_handle, &expected_parameters);
+  std::string expected_command = CreateCommand(
+      TPM_CC_FlushContext, kNoHandles, kNoAuthorization, expected_parameters);
+  std::string flush_error =
+      CreateErrorResponse(TPM_RC_HANDLE | TPM_RC_P | TPM_RC_1);
+  EXPECT_CALL(transceiver_, SendCommandAndWait(expected_command))
+      .WillOnce(Return(flush_error));
+  EXPECT_EQ(flush_error, resource_manager_.SendCommandAndWait(command));
+
+  // The virtual handle must be cleaned up locally even though the TPM returned
+  // a format-one TPM_RC_HANDLE.
+  command = CreateCommand(TPM_CC_Sign, {virtual_handle}, kNoAuthorization,
+                          kNoParameters);
+  EXPECT_EQ(CreateErrorResponse(TPM_RC_HANDLE | kResourceManagerTpmErrorBase),
+            resource_manager_.SendCommandAndWait(command));
+}
+
 TEST_F(ResourceManagerTest, VirtualHandleLoadBeforeUse) {
   TPM_HANDLE tpm_handle = kArbitraryObjectHandle;
   TPM_HANDLE virtual_handle = LoadHandle(tpm_handle);
@@ -961,6 +986,75 @@ TEST_F(ResourceManagerTest, SessionHandleCleanup) {
   EXPECT_EQ(response, actual_response);
 }
 
+TEST_F(ResourceManagerTest, SessionHandleCleanupOnFormatOneHandleError) {
+  StartSession(kArbitrarySessionHandle);
+  std::string parameters;
+  Serialize_TPM_HANDLE(kArbitrarySessionHandle, &parameters);
+  std::string command = CreateCommand(TPM_CC_FlushContext, kNoHandles,
+                                      kNoAuthorization, parameters);
+  std::string flush_error =
+      CreateErrorResponse(TPM_RC_HANDLE | TPM_RC_P | TPM_RC_1);
+  EXPECT_CALL(transceiver_, SendCommandAndWait(command))
+      .WillOnce(Return(flush_error));
+  EXPECT_EQ(flush_error, resource_manager_.SendCommandAndWait(command));
+
+  // The session handle must be cleaned up locally even though the TPM returned
+  // a format-one TPM_RC_HANDLE.
+  command = CreateCommand(TPM_CC_Startup, kNoHandles,
+                          CreateCommandAuthorization(kArbitrarySessionHandle,
+                                                     true),  // continue_session
+                          kNoParameters);
+  EXPECT_EQ(CreateErrorResponse(TPM_RC_HANDLE | kResourceManagerTpmErrorBase),
+            resource_manager_.SendCommandAndWait(command));
+}
+
+TEST_F(ResourceManagerTest,
+       EnsureSessionIsLoadedCleansUpConflictingSessionOnFormatOneHandleError) {
+  constexpr uint64_t kSender1 = 1;
+  constexpr uint64_t kSender2 = 2;
+  std::string start_command = CreateCommand(TPM_CC_StartAuthSession, {1, 2},
+                                            kNoAuthorization, kNoParameters);
+  std::string start_response =
+      CreateResponse(TPM_RC_SUCCESS, {kArbitrarySessionHandle},
+                     kNoAuthorization, kNoParameters);
+  EXPECT_CALL(transceiver_, SendCommandAndWait(start_command))
+      .Times(2)
+      .WillRepeatedly(Return(start_response));
+  ASSERT_EQ(start_response, resource_manager_.SendCommandWithSenderAndWait(
+                                start_command, kSender1));
+  ASSERT_EQ(start_response, resource_manager_.SendCommandWithSenderAndWait(
+                                start_command, kSender2));
+  testing::Mock::VerifyAndClearExpectations(&transceiver_);
+
+  // Sender 2 uses the session, forcing eviction of sender 1's conflicting
+  // session. Save fails and FlushContext returns a format-one TPM_RC_HANDLE;
+  // sender 1's session must still be cleaned up locally.
+  std::string command =
+      CreateCommand(TPM_CC_Startup, kNoHandles,
+                    CreateCommandAuthorization(kArbitrarySessionHandle,
+                                               true),  // continue_session
+                    kNoParameters);
+  std::string response =
+      CreateResponse(TPM_RC_SUCCESS, kNoHandles,
+                     CreateResponseAuthorization(true),  // continue_session
+                     kNoParameters);
+  EXPECT_CALL(tpm_, ContextSaveSync(kArbitrarySessionHandle, _, _, _))
+      .WillOnce(Return(TPM_RC_REFERENCE_H0));
+  EXPECT_CALL(tpm_, FlushContextSync(kArbitrarySessionHandle, _))
+      .WillOnce(Return(TPM_RC_HANDLE | TPM_RC_P | TPM_RC_1));
+  EXPECT_CALL(transceiver_, SendCommandAndWait(command))
+      .WillOnce(Return(response));
+  EXPECT_EQ(response,
+            resource_manager_.SendCommandWithSenderAndWait(command, kSender2));
+  testing::Mock::VerifyAndClearExpectations(&transceiver_);
+  testing::Mock::VerifyAndClearExpectations(&tpm_);
+
+  // Sender 1's session is gone.
+  EXPECT_CALL(transceiver_, SendCommandAndWait(_)).Times(0);
+  EXPECT_EQ(CreateErrorResponse(TPM_RC_HANDLE | kResourceManagerTpmErrorBase),
+            resource_manager_.SendCommandWithSenderAndWait(command, kSender1));
+}
+
 TEST_F(ResourceManagerTest, EvictWhenObjectInUse) {
   TPM_HANDLE tpm_handle = kArbitraryObjectHandle;
   TPM_HANDLE virtual_handle = LoadHandle(tpm_handle);
@@ -1241,6 +1335,33 @@ TEST_F(ResourceManagerTest, FlushWhenNonAuthSessionInUse) {
       .WillOnce(Return(TPM_RC_SUCCESS));
   std::string actual_response = resource_manager_.SendCommandAndWait(command);
   EXPECT_EQ(response, actual_response);
+}
+
+TEST_F(ResourceManagerTest, FlushSessionCleansUpOnFormatOneHandleError) {
+  StartSession(kArbitrarySessionHandle);
+  std::string trigger = CreateCommand(TPM_CC_Startup, kNoHandles,
+                                      kNoAuthorization, kNoParameters);
+  std::string error_response = CreateErrorResponse(TPM_RC_SESSION_HANDLES);
+  std::string ok_response = CreateResponse(TPM_RC_SUCCESS, kNoHandles,
+                                           kNoAuthorization, kNoParameters);
+  EXPECT_CALL(transceiver_, SendCommandAndWait(trigger))
+      .WillOnce(Return(error_response))
+      .WillOnce(Return(ok_response));
+  EXPECT_CALL(tpm_, FlushContextSync(kArbitrarySessionHandle, _))
+      .WillOnce(Return(TPM_RC_HANDLE | TPM_RC_P | TPM_RC_1));
+  EXPECT_EQ(ok_response, resource_manager_.SendCommandAndWait(trigger));
+  testing::Mock::VerifyAndClearExpectations(&transceiver_);
+  testing::Mock::VerifyAndClearExpectations(&tpm_);
+
+  // The session must be cleaned up locally after the format-one TPM_RC_HANDLE.
+  std::string command =
+      CreateCommand(TPM_CC_Startup, kNoHandles,
+                    CreateCommandAuthorization(kArbitrarySessionHandle,
+                                               true),  // continue_session
+                    kNoParameters);
+  EXPECT_CALL(transceiver_, SendCommandAndWait(_)).Times(0);
+  EXPECT_EQ(CreateErrorResponse(TPM_RC_HANDLE | kResourceManagerTpmErrorBase),
+            resource_manager_.SendCommandAndWait(command));
 }
 
 TEST_F(ResourceManagerTest, HandleContextGap) {
