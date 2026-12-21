@@ -72,6 +72,26 @@ DoHCurlClient::DoHCurlClient(base::TimeDelta timeout)
 }
 
 DoHCurlClient::~DoHCurlClient() {
+  if (!curlm_) {
+    read_watchers_.clear();
+    write_watchers_.clear();
+    states_.clear();
+    curl_global_cleanup();
+    return;
+  }
+
+  // Prevent libcurl from registering new FD watchers or timers during
+  // teardown.
+  curl_multi_setopt(curlm_, CURLMOPT_SOCKETFUNCTION,
+                    static_cast<curl_socket_callback>(nullptr));
+  curl_multi_setopt(curlm_, CURLMOPT_TIMERFUNCTION,
+                    static_cast<curl_multi_timer_callback>(nullptr));
+
+  // Stop watching all curl sockets before removing easy handles and cleaning up
+  // the multi handle, which may close active or pooled sockets directly.
+  read_watchers_.clear();
+  write_watchers_.clear();
+
   // Cancel all in-flight queries.
   for (const auto& state : states_) {
     curl_multi_remove_handle(curlm_, state.first);

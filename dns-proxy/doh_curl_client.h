@@ -102,6 +102,10 @@ class DoHCurlClient : public DoHCurlClientInterface {
   bool HasWriteWatcherForTesting(curl_socket_t socket_fd) const {
     return write_watchers_.contains(socket_fd);
   }
+  bool HasAnyWatchersForTesting() const {
+    return !read_watchers_.empty() || !write_watchers_.empty();
+  }
+  CURLM* GetMultiHandleForTesting() const { return curlm_; }
 
  private:
   // State of an individual query.
@@ -229,19 +233,22 @@ class DoHCurlClient : public DoHCurlClientInterface {
   // Timeout for a CURL query in seconds.
   int64_t timeout_seconds_;
 
-  // Watchers for available event to be handled by CURL.
+  // Current query's states keyed by its CURL handle.
+  std::map<CURL*, std::unique_ptr<State>> states_;
+
+  // CURL multi handle to do asynchronous requests.
+  CURLM* curlm_;
+
+  // Watchers for available events to be handled by CURL. Declared after
+  // `curlm_` and `states_` (and explicitly cleared in `~DoHCurlClient()`) so
+  // all FD watches are unregistered before libcurl closes any sockets in the
+  // destructor.
   std::map<curl_socket_t,
            std::unique_ptr<base::FileDescriptorWatcher::Controller>>
       read_watchers_;
   std::map<curl_socket_t,
            std::unique_ptr<base::FileDescriptorWatcher::Controller>>
       write_watchers_;
-
-  // Current query's states keyed by it's CURL handle.
-  std::map<CURL*, std::unique_ptr<State>> states_;
-
-  // CURL multi handle to do asynchronous requests.
-  CURLM* curlm_;
 
   base::WeakPtrFactory<DoHCurlClient> weak_factory_{this};
 };
