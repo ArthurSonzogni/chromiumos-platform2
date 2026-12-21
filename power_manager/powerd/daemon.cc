@@ -1173,16 +1173,14 @@ void Daemon::SetWifiTransmitPower(RadioTransmitPower power,
   RunSetuidHelper("set_wifi_transmit_power", args, false);
 }
 
-void Daemon::SetCellularTransmitPower(RadioTransmitPower power,
-                                      int64_t dpr_gpio_number) {
+void Daemon::SetCellularTransmitPower(RadioTransmitPower power) {
   const bool is_power_low = (power == RadioTransmitPower::LOW);
-  const std::string args = base::StringPrintf(
-      "--cellular_transmit_power_low=%s "
-      "--cellular_transmit_power_gpio=%" PRId64,
-      is_power_low ? "true" : "false", dpr_gpio_number);
   LOG(INFO) << "Setting cellular transmit power "
             << (is_power_low ? "low" : "high");
-  RunSetuidHelper("set_cellular_transmit_power", args, false);
+  RunSetuidHelper("set_cellular_transmit_power",
+                  is_power_low ? "--cellular_transmit_power_low"
+                               : "--nocellular_transmit_power_low",
+                  false);
 }
 
 bool Daemon::RunEcCommand(ec::EcCommandInterface& cmd) {

@@ -332,7 +332,10 @@ extern const char kUseRegulatoryDomainForDynamicSARPref[];
 extern const char kSetCellularRegulatoryDomainMappingPref[];
 
 // GPIO number for the dynamic power reduction signal of a built-in cellular
-// modem.
+// modem. Unlike other prefs, an override in /var/lib/power_manager doesn't
+// change the GPIO that set_cellular_transmit_power drives, since it only reads
+// this pref from Prefs::GetDefaultStaticSources(). powerd still reads it from
+// all sources to decide whether to enable GPIO-based DPR.
 extern const char kSetCellularTransmitPowerDprGpioPref[];
 
 // If true, use modemmanager to update dynamic sar power level in modem

@@ -34,22 +34,18 @@ class TestCellularControllerDelegate : public CellularController::Delegate {
   RadioTransmitPower last_transmit_power() const {
     return last_transmit_power_;
   }
-  int64_t last_dpr_gpio_number() const { return last_dpr_gpio_number_; }
 
   // Resets stat members.
   void ResetStats() {
     num_set_calls_ = 0;
     last_transmit_power_ = RadioTransmitPower::UNSPECIFIED;
-    last_dpr_gpio_number_ = kUnknownDprGpioNumber;
   }
 
   // CellularController::Delegate:
-  void SetCellularTransmitPower(RadioTransmitPower power,
-                                int64_t dpr_gpio_number) override {
+  void SetCellularTransmitPower(RadioTransmitPower power) override {
     CHECK_NE(power, RadioTransmitPower::UNSPECIFIED);
     num_set_calls_++;
     last_transmit_power_ = power;
-    last_dpr_gpio_number_ = dpr_gpio_number;
   }
 
  private:
@@ -58,9 +54,6 @@ class TestCellularControllerDelegate : public CellularController::Delegate {
 
   // Last power mode passed to SetCellularTransmitPower().
   RadioTransmitPower last_transmit_power_ = RadioTransmitPower::UNSPECIFIED;
-
-  // Last DPR GPIO number passed to SetCellularTransmitPower().
-  int64_t last_dpr_gpio_number_ = kUnknownDprGpioNumber;
 };
 
 }  // namespace
@@ -100,22 +93,18 @@ TEST_F(CellularControllerTest, LowPowerOnSensorDetect) {
   controller_.ProximitySensorDetected(UserProximity::NEAR);
   EXPECT_EQ(1, delegate_.num_set_calls());
   EXPECT_EQ(RadioTransmitPower::LOW, delegate_.last_transmit_power());
-  EXPECT_EQ(kFakeDprGpioNumber, delegate_.last_dpr_gpio_number());
 }
 
 TEST_F(CellularControllerTest, PowerChangeOnProximityChange) {
   Init(true, false, false, kFakeDprGpioNumber);
   controller_.ProximitySensorDetected(UserProximity::NEAR);
   EXPECT_EQ(RadioTransmitPower::LOW, delegate_.last_transmit_power());
-  EXPECT_EQ(kFakeDprGpioNumber, delegate_.last_dpr_gpio_number());
 
   controller_.HandleProximityChange(UserProximity::FAR);
   EXPECT_EQ(RadioTransmitPower::HIGH, delegate_.last_transmit_power());
-  EXPECT_EQ(kFakeDprGpioNumber, delegate_.last_dpr_gpio_number());
 
   controller_.HandleProximityChange(UserProximity::NEAR);
   EXPECT_EQ(RadioTransmitPower::LOW, delegate_.last_transmit_power());
-  EXPECT_EQ(kFakeDprGpioNumber, delegate_.last_dpr_gpio_number());
 }
 
 TEST_F(CellularControllerTest, ProximityIgnoredWhenOff) {
@@ -150,11 +139,9 @@ TEST_F(CellularControllerTest, TabletMode) {
 
   controller_.HandleTabletModeChange(TabletMode::ON);
   EXPECT_EQ(RadioTransmitPower::LOW, delegate_.last_transmit_power());
-  EXPECT_EQ(kFakeDprGpioNumber, delegate_.last_dpr_gpio_number());
 
   controller_.HandleTabletModeChange(TabletMode::OFF);
   EXPECT_EQ(RadioTransmitPower::HIGH, delegate_.last_transmit_power());
-  EXPECT_EQ(kFakeDprGpioNumber, delegate_.last_dpr_gpio_number());
 }
 
 TEST_F(CellularControllerTest, TabletModeIgnoredWhenOff) {

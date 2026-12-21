@@ -211,8 +211,7 @@ class Daemon : public policy::AdaptiveChargingControllerInterface::Delegate,
                             TriggerSource source) override;
 
   // Overridden from policy::CellularController::Delegate:
-  void SetCellularTransmitPower(RadioTransmitPower power,
-                                int64_t dpr_gpio_number) override;
+  void SetCellularTransmitPower(RadioTransmitPower power) override;
 
   // Overridden from policy::AdaptiveChargingControllerInterface::Delegate:
   bool SetBatterySustain(int lower, int upper) override;

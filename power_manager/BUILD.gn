@@ -48,6 +48,7 @@ group("all") {
       ":libutil_test",
       ":power_manager_daemon_test",
       ":power_manager_policy_test",
+      ":power_manager_set_cellular_transmit_power_test",
       ":power_manager_system_test",
       ":power_manager_tools_battery_saver_test",
       ":power_manager_util_test",
@@ -349,10 +350,19 @@ executable("powerd_setuid_helper") {
   install_path = "bin"
 }
 
+source_set("libset_cellular_transmit_power") {
+  sources = [ "powerd/set_cellular_transmit_power_helper.cc" ]
+  configs += [ ":target_defaults" ]
+  public_deps = [
+    ":libsystem",
+    ":libutil",
+  ]
+}
+
 executable("set_cellular_transmit_power") {
   sources = [ "powerd/set_cellular_transmit_power.cc" ]
   configs += [ ":target_defaults" ]
-  deps = [ ":libsystem" ]
+  deps = [ ":libset_cellular_transmit_power" ]
   install_path = "bin"
 }
 
@@ -730,6 +740,20 @@ if (use.test) {
     ]
     deps = [
       ":libbattery_saver_tool",
+      "//common-mk/testrunner",
+    ]
+    run_test = true
+  }
+
+  executable("power_manager_set_cellular_transmit_power_test") {
+    sources = [ "powerd/set_cellular_transmit_power_helper_test.cc" ]
+    configs += [
+      "//common-mk:test",
+      ":target_defaults",
+    ]
+    deps = [
+      ":libset_cellular_transmit_power",
+      ":libutil_test",
       "//common-mk/testrunner",
     ]
     run_test = true

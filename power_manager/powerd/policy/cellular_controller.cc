@@ -83,7 +83,6 @@ void CellularController::Init(Delegate* delegate,
                  &set_transmit_power_for_tablet_mode_);
   prefs->GetBool(kSetCellularTransmitPowerForProximityPref,
                  &set_transmit_power_for_proximity_);
-  prefs->GetInt64(kSetCellularTransmitPowerDprGpioPref, &dpr_gpio_number_);
   prefs->GetBool(kUseModemManagerForDynamicSARPref,
                  &use_modemmanager_for_dynamic_sar_);
   prefs->GetBool(kUseMultiPowerLevelDynamicSARPref,
@@ -127,7 +126,9 @@ void CellularController::Init(Delegate* delegate,
   }
 #endif  // USE_CELLULAR
 
-  if (dpr_gpio_number_ <= 0) {
+  int64_t dpr_gpio_number = -1;
+  prefs->GetInt64(kSetCellularTransmitPowerDprGpioPref, &dpr_gpio_number);
+  if (dpr_gpio_number <= 0) {
     if (set_transmit_power_for_proximity_) {
       set_transmit_power_for_proximity_ = 0;
       LOG(INFO) << "Disabling proximity sensor based switching as no DPR GPIO "
@@ -359,7 +360,7 @@ void CellularController::UpdateTransmitPower() {
     return;
   }
 #endif  // USE_CELLULAR
-  delegate_->SetCellularTransmitPower(wanted_power, dpr_gpio_number_);
+  delegate_->SetCellularTransmitPower(wanted_power);
 }
 
 #if USE_CELLULAR

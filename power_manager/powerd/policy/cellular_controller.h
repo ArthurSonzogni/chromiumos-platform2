@@ -40,9 +40,8 @@ class CellularController : public UserProximityHandler::Delegate {
     virtual ~Delegate() = default;
 
     // Updates the transmit power to |power| via the dynamic power reduction
-    // signal controlled by the specified GPIO number.
-    virtual void SetCellularTransmitPower(RadioTransmitPower power,
-                                          int64_t dpr_gpio_number) = 0;
+    // signal.
+    virtual void SetCellularTransmitPower(RadioTransmitPower power) = 0;
   };
 
   CellularController();
@@ -123,9 +122,6 @@ class CellularController : public UserProximityHandler::Delegate {
   // Regulatory domain to offset mapping
   std::map<CellularRegulatoryDomain, uint32_t> regulatory_domain_mappings_;
 
-  // GPIO number for the dynamic power reduction signal of a built-in cellular
-  // modem.
-  int64_t dpr_gpio_number_ = -1;
 #if USE_CELLULAR
   std::unique_ptr<org::freedesktop::ModemManager1::Modem::SarProxy>
       mm_sar_proxy_;

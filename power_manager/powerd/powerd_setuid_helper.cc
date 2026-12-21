@@ -87,8 +87,6 @@ int main(int argc, char* argv[]) {
                 "The change source for wifi transmit power");
   DEFINE_bool(cellular_transmit_power_low, false,
               "Set cellular transmit power mode to low");
-  DEFINE_int64(cellular_transmit_power_gpio, -1,
-               "GPIO pin to write to for changing cellular transmit power");
 
   CHECK(brillo::FlagHelper::Init(argc, argv, "powerd setuid helper",
                                  brillo::FlagHelper::InitFuncType::kReturn));
@@ -122,10 +120,8 @@ int main(int argc, char* argv[]) {
                    << FLAGS_force_lid_open;
     }
   } else if (FLAGS_action == "set_cellular_transmit_power") {
-    std::string mode = FLAGS_cellular_transmit_power_low ? "--low" : "";
-    std::string target =
-        "--gpio=" + base::NumberToString(FLAGS_cellular_transmit_power_gpio);
-    RunCommand("set_cellular_transmit_power", mode.c_str(), target.c_str(),
+    RunCommand("set_cellular_transmit_power",
+               FLAGS_cellular_transmit_power_low ? "--low" : "--nolow",
                nullptr);
   } else if (FLAGS_action == "set_wifi_transmit_power") {
     const std::string tablet =
