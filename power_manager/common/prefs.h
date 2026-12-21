@@ -141,11 +141,23 @@ class Prefs : public PrefsInterface {
   // Returns the default sources where prefs are stored, to be passed to Init().
   static PrefsSourceInterfaceVector GetDefaultSources();
 
+  // Returns the sources from GetDefaultSources() that only hold static board
+  // configuration: libcros_config and the read-only pref directories, in the
+  // same order. Unlike cros_ec, they are part of the read-only system image and
+  // don't query hardware. Privileged callers rely on this, so never add a
+  // source here that can be written at runtime or that queries hardware.
+  static PrefsSourceInterfaceVector GetDefaultStaticSources();
+
   // Initialize the preference store and sources. The |store| takes highest
   // precedence when reading preferences, followed by the |sources|, in order.
   // The |store| is also used to write preferences and watched for changes.
   bool Init(std::unique_ptr<PrefsStoreInterface> store,
             PrefsSourceInterfaceVector sources);
+
+  // Initializes the prefs without a store, so they're only read from |sources|,
+  // in order. Nothing is watched for changes, and Set*() must not be called: it
+  // crashes.
+  void InitReadOnly(PrefsSourceInterfaceVector sources);
 
   // PrefsInterface implementation:
   void AddObserver(PrefsObserver* observer) override;
@@ -185,7 +197,7 @@ class Prefs : public PrefsInterface {
   void WritePrefs();
 
   // The pref store is the highest precedence source of pref values and the
-  // writable sink for preferences.
+  // writable sink for preferences. Null if initialized with InitReadOnly().
   std::unique_ptr<PrefsStoreInterface> pref_store_;
 
   // List of pref sources to read from, in order of precedence.

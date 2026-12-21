@@ -72,11 +72,21 @@ std::unique_ptr<PrefsStoreInterface> Prefs::GetDefaultStore() {
 PrefsSourceInterfaceVector Prefs::GetDefaultSources() {
   PrefsSourceInterfaceVector sources;
 
-  const base::FilePath read_only_path(kReadOnlyPrefsDir);
-
   if (CrosEcPrefsSource::IsSupported()) {
     sources.emplace_back(new CrosEcPrefsSource);
   }
+
+  for (auto& source : GetDefaultStaticSources()) {
+    sources.push_back(std::move(source));
+  }
+  return sources;
+}
+
+// static
+PrefsSourceInterfaceVector Prefs::GetDefaultStaticSources() {
+  PrefsSourceInterfaceVector sources;
+
+  const base::FilePath read_only_path(kReadOnlyPrefsDir);
 
   sources.emplace_back(
       new CrosConfigPrefsSource(std::make_unique<brillo::CrosConfig>()));
@@ -93,6 +103,10 @@ bool Prefs::Init(std::unique_ptr<PrefsStoreInterface> pref_store,
   pref_sources_ = std::move(pref_sources);
   return pref_store_->Watch(
       base::BindRepeating(&Prefs::HandlePrefChanged, base::Unretained(this)));
+}
+
+void Prefs::InitReadOnly(PrefsSourceInterfaceVector pref_sources) {
+  pref_sources_ = std::move(pref_sources);
 }
 
 void Prefs::AddObserver(PrefsObserver* observer) {
@@ -126,12 +140,12 @@ void Prefs::GetPrefResults(const std::string& name,
 
   // If there's a queued value that'll be written to the store soon,
   // use it instead of reading from disk.
-  bool in_store;
+  bool in_store = false;
   if (prefs_to_write_.count(name)) {
     base::TrimWhitespaceASCII(prefs_to_write_[name], base::TRIM_TRAILING,
                               &result.value);
     in_store = true;
-  } else {
+  } else if (pref_store_) {
     in_store = pref_store_->ReadPrefString(name, &result.value);
   }
   if (in_store) {
@@ -235,6 +249,7 @@ bool Prefs::GetExternalString(const std::string& path,
 }
 
 void Prefs::ScheduleWrite() {
+  CHECK(pref_store_) << "Prefs initialized with InitReadOnly() can't be set";
   base::TimeDelta time_since_last_write =
       base::TimeTicks::Now() - last_write_time_;
   if (last_write_time_.is_null() || time_since_last_write >= write_interval_) {

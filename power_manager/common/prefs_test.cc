@@ -534,4 +534,31 @@ TEST_F(PrefsTest, NoHybridPowerBoostCharger) {
   EXPECT_EQ(5.0, min_charging_voltage);
 }
 
+// Read-only prefs are read from the given sources.
+TEST_F(PrefsTest, ReadOnly) {
+  prefs_.InitReadOnly(GetSources());
+  ASSERT_TRUE(base::WriteFile(paths_[1].Append(kIntTestFileName), "2"));
+  int64_t value = 0;
+  EXPECT_TRUE(prefs_.GetInt64(kIntTestFileName, &value));
+  EXPECT_EQ(2, value);
+}
+
+using PrefsDeathTest = PrefsTest;
+
+TEST_F(PrefsDeathTest, ReadOnlyCrashesOnSet) {
+  prefs_.InitReadOnly(GetSources());
+  EXPECT_DEATH(prefs_.SetInt64(kIntTestFileName, 1), "InitReadOnly");
+}
+
+// GetDefaultStaticSources() returns libcros_config and the two read-only pref
+// directories, in that order.
+TEST_F(PrefsTest, DefaultStaticSources) {
+  PrefsSourceInterfaceVector sources = Prefs::GetDefaultStaticSources();
+  ASSERT_EQ(3u, sources.size());
+  EXPECT_EQ("<cros_config>", sources[0]->GetDescription());
+  EXPECT_EQ("/usr/share/power_manager/board_specific",
+            sources[1]->GetDescription());
+  EXPECT_EQ("/usr/share/power_manager", sources[2]->GetDescription());
+}
+
 }  // namespace power_manager
