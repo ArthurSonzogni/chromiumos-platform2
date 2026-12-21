@@ -145,6 +145,19 @@ class GuestIPv6Service {
   const std::optional<net_base::IPv6Address> GetUplinkIp(
       const std::string& ifname) const;
 
+  // Returns the downlink interface name where |ip| is currently registered in
+  // |downstream_neighbors_|, or std::nullopt if not registered.
+  std::optional<std::string> FindDownlinkForNeighborIP(
+      const net_base::IPv6Address& ip) const;
+
+  // Removes |ip| from |downstream_neighbors_| across all downlinks along with
+  // its /128 host route and any offloaded ARC sleep-mode neighbor proxy.
+  // Must be called whenever an uplink acquires or changes its IPv6 address in
+  // |uplink_ips_| (in StartForwarding() and OnUplinkIPv6Changed()) to enforce
+  // the invariant that no host uplink IPv6 address is ever installed as a
+  // downstream /128 host route.
+  void PruneDownstreamNeighborIP(const net_base::IPv6Address& ip);
+
   // Get the supposed-to-be forward method of a certain |upstream_device|, based
   // on the override set by SetForwardMethod(), existence of IA_PD, and the
   // upstream technology (in this order).

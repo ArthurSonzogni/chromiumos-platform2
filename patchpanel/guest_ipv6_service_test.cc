@@ -888,5 +888,156 @@ TEST_F(GuestIPv6ServiceTest, EnforceSingleUplinkPrefixForDownstreamNeighbors) {
   target_.OnUplinkIPv6Changed(up1_dev);
 }
 
+TEST_F(GuestIPv6ServiceTest, RejectDuplicateAndHostIPDownstreamNeighbors) {
+  auto up1_dev = MakeFakeShillDevice("up1", 1);
+  up1_dev.network_config.ipv6_addresses = {
+      *net_base::IPv6CIDR::CreateFromCIDRString("2001:db8:0:100::1234/64")};
+  ON_CALL(system_, IfNametoindex("up1")).WillByDefault(Return(1));
+  ON_CALL(system_, IfNametoindex("down1")).WillByDefault(Return(101));
+  ON_CALL(system_, IfNametoindex("down2")).WillByDefault(Return(102));
+  ON_CALL(system_, IfIndextoname(101)).WillByDefault(Return("down1"));
+  ON_CALL(system_, IfIndextoname(102)).WillByDefault(Return("down2"));
+
+  target_.StartForwarding(up1_dev, "down1");
+  target_.StartForwarding(up1_dev, "down2");
+
+  // Valid neighbor IP on down1 is accepted.
+  EXPECT_CALL(
+      datapath_,
+      AddIPv6HostRoute(
+          "down1",
+          *net_base::IPv6CIDR::CreateFromCIDRString("2001:db8:0:100::abcd/128"),
+          net_base::IPv6Address::CreateFromString("2001:db8:0:100::1234")))
+      .WillOnce(Return(true));
+  target_.FakeNDProxyNeighborDetectionSignal(
+      101, *net_base::IPv6Address::CreateFromString("2001:db8:0:100::abcd"));
+
+  // Host's own uplink IP is rejected.
+  EXPECT_CALL(datapath_, AddIPv6HostRoute(_, _, _)).Times(0);
+  target_.FakeNDProxyNeighborDetectionSignal(
+      101, *net_base::IPv6Address::CreateFromString("2001:db8:0:100::1234"));
+
+  // Cross-interface hijacking of an IP already registered on down1 is rejected.
+  target_.FakeNDProxyNeighborDetectionSignal(
+      102, *net_base::IPv6Address::CreateFromString("2001:db8:0:100::abcd"));
+
+  // Unknown or unforwarded interfaces do not poison downstream_neighbors_ for
+  // down2.
+  ON_CALL(system_, IfIndextoname(999)).WillByDefault(Return(""));
+  target_.FakeNDProxyNeighborDetectionSignal(
+      999, *net_base::IPv6Address::CreateFromString("2001:db8:0:100::beef"));
+  ON_CALL(system_, IfIndextoname(998)).WillByDefault(Return("unknown0"));
+  target_.FakeNDProxyNeighborDetectionSignal(
+      998, *net_base::IPv6Address::CreateFromString("2001:db8:0:100::beef"));
+  EXPECT_CALL(
+      datapath_,
+      AddIPv6HostRoute(
+          "down2",
+          *net_base::IPv6CIDR::CreateFromCIDRString("2001:db8:0:100::beef/128"),
+          net_base::IPv6Address::CreateFromString("2001:db8:0:100::1234")))
+      .WillOnce(Return(true));
+  target_.FakeNDProxyNeighborDetectionSignal(
+      102, *net_base::IPv6Address::CreateFromString("2001:db8:0:100::beef"));
+
+  // Renumbering within the same /64 onto an existing neighbor's IP removes
+  // that neighbor's /128 route while updating remaining valid neighbors.
+  EXPECT_CALL(datapath_,
+              RemoveIPv6HostRoute(*net_base::IPv6CIDR::CreateFromCIDRString(
+                  "2001:db8:0:100::abcd/128")));
+  EXPECT_CALL(
+      datapath_,
+      AddIPv6HostRoute(
+          "down2",
+          *net_base::IPv6CIDR::CreateFromCIDRString("2001:db8:0:100::beef/128"),
+          net_base::IPv6Address::CreateFromString("2001:db8:0:100::abcd")))
+      .WillOnce(Return(true));
+  up1_dev.network_config.ipv6_addresses = {
+      *net_base::IPv6CIDR::CreateFromCIDRString("2001:db8:0:100::abcd/64")};
+  target_.OnUplinkIPv6Changed(up1_dev);
+}
+
+TEST_F(GuestIPv6ServiceTest, CrossUplinkHostIPRejectionAndPruning) {
+  auto up1_dev = MakeFakeShillDevice("up1", 1);
+  up1_dev.network_config.ipv6_addresses = {
+      *net_base::IPv6CIDR::CreateFromCIDRString("2001:db8:0:100::1111/64")};
+  auto up2_dev = MakeFakeShillDevice("up2", 2);
+  up2_dev.network_config.ipv6_addresses = {
+      *net_base::IPv6CIDR::CreateFromCIDRString("2001:db8:0:100::2222/64")};
+  ON_CALL(system_, IfNametoindex("up1")).WillByDefault(Return(1));
+  ON_CALL(system_, IfNametoindex("up2")).WillByDefault(Return(2));
+  ON_CALL(system_, IfNametoindex("down1")).WillByDefault(Return(101));
+  ON_CALL(system_, IfNametoindex("down2")).WillByDefault(Return(102));
+  ON_CALL(system_, IfIndextoname(101)).WillByDefault(Return("down1"));
+  ON_CALL(system_, IfIndextoname(102)).WillByDefault(Return("down2"));
+
+  target_.StartForwarding(up1_dev, "down1");
+  target_.StartForwarding(up2_dev, "down2");
+
+  // down1 cannot claim up2's host uplink IP in the same /64.
+  EXPECT_CALL(datapath_, AddIPv6HostRoute(_, _, _)).Times(0);
+  target_.FakeNDProxyNeighborDetectionSignal(
+      101, *net_base::IPv6Address::CreateFromString("2001:db8:0:100::2222"));
+
+  // Register valid neighbor on down2 and enable ARC sleep-mode packet filter.
+  EXPECT_CALL(
+      datapath_,
+      AddIPv6HostRoute(
+          "down2",
+          *net_base::IPv6CIDR::CreateFromCIDRString("2001:db8:0:100::abcd/128"),
+          net_base::IPv6Address::CreateFromString("2001:db8:0:100::2222")))
+      .WillOnce(Return(true));
+  target_.FakeNDProxyNeighborDetectionSignal(
+      102, *net_base::IPv6Address::CreateFromString("2001:db8:0:100::abcd"));
+
+  EXPECT_CALL(datapath_, AddIPv6NeighborProxy(
+                             "up2", *net_base::IPv6Address::CreateFromString(
+                                        "2001:db8:0:100::abcd")))
+      .WillOnce(Return(true));
+  target_.StartARCPacketFilter({"down2"});
+
+  // If another (even unforwarded) uplink acquires an IPv6 address already
+  // registered on down2, down2's /128 route and offloaded ARC sleep-mode proxy
+  // are pruned.
+  auto up3_dev = MakeFakeShillDevice("up3", 3);
+  up3_dev.network_config.ipv6_addresses = {
+      *net_base::IPv6CIDR::CreateFromCIDRString("2001:db8:0:100::abcd/64")};
+  EXPECT_CALL(datapath_,
+              RemoveIPv6HostRoute(*net_base::IPv6CIDR::CreateFromCIDRString(
+                  "2001:db8:0:100::abcd/128")));
+  EXPECT_CALL(datapath_, RemoveIPv6NeighborProxy(
+                             "up2", *net_base::IPv6Address::CreateFromString(
+                                        "2001:db8:0:100::abcd")));
+  target_.OnUplinkIPv6Changed(up3_dev);
+
+  // StartForwarding() on another uplink with a colliding IPv6 address also
+  // prunes the cached downstream neighbor's /128 route and ARC proxy.
+  EXPECT_CALL(
+      datapath_,
+      AddIPv6HostRoute(
+          "down2",
+          *net_base::IPv6CIDR::CreateFromCIDRString("2001:db8:0:100::beef/128"),
+          net_base::IPv6Address::CreateFromString("2001:db8:0:100::2222")))
+      .WillOnce(Return(true));
+  target_.FakeNDProxyNeighborDetectionSignal(
+      102, *net_base::IPv6Address::CreateFromString("2001:db8:0:100::beef"));
+
+  auto up4_dev = MakeFakeShillDevice("up4", 4);
+  up4_dev.network_config.ipv6_addresses = {
+      *net_base::IPv6CIDR::CreateFromCIDRString("2001:db8:0:100::beef/64")};
+  ON_CALL(system_, IfNametoindex("up4")).WillByDefault(Return(4));
+  ON_CALL(system_, IfNametoindex("down4")).WillByDefault(Return(104));
+  EXPECT_CALL(datapath_,
+              RemoveIPv6HostRoute(*net_base::IPv6CIDR::CreateFromCIDRString(
+                  "2001:db8:0:100::beef/128")));
+  EXPECT_CALL(datapath_, RemoveIPv6NeighborProxy(
+                             "up2", *net_base::IPv6Address::CreateFromString(
+                                        "2001:db8:0:100::beef")));
+  EXPECT_CALL(datapath_, AddIPv6NeighborProxy(
+                             "down4", *net_base::IPv6Address::CreateFromString(
+                                          "2001:db8:0:100::beef")))
+      .WillOnce(Return(true));
+  target_.StartForwarding(up4_dev, "down4");
+}
+
 }  // namespace
 }  // namespace patchpanel

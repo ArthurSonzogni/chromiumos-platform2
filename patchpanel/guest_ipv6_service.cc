@@ -198,6 +198,7 @@ void GuestIPv6Service::StartForwarding(
   const auto uplink_ip =
       upstream_shill_device.network_config.ipv6_addresses[0].address();
   uplink_ips_[ifname_uplink] = uplink_ip;
+  PruneDownstreamNeighborIP(uplink_ip);
 
   // Allow IPv6 address on uplink to be resolvable on the downlink
   if (!datapath_->AddIPv6NeighborProxy(ifname_downlink, uplink_ip)) {
@@ -402,6 +403,7 @@ void GuestIPv6Service::OnUplinkIPv6Changed(
     return;
   }
   uplink_ips_[ifname] = new_uplink_ip;
+  PruneDownstreamNeighborIP(new_uplink_ip);
 
   const auto current_record = forward_record_.find(ifname);
   if (current_record == forward_record_.end()) {
@@ -727,8 +729,12 @@ void GuestIPv6Service::OnNDProxyMessage(const FeedbackMessage& fm) {
 
 void GuestIPv6Service::RegisterDownstreamNeighborIP(
     const std::string& ifname_downlink, const net_base::IPv6Address& ip) {
-  if (const auto it = downstream_neighbors_.find(ifname_downlink);
-      it != downstream_neighbors_.end() && it->second.contains(ip)) {
+  if (const auto owner = FindDownlinkForNeighborIP(ip)) {
+    if (*owner != ifname_downlink) {
+      LOG(WARNING) << __func__ << ": Ignoring neighbor IP " << ip
+                   << " on interface " << ifname_downlink
+                   << " because it is already registered on " << *owner;
+    }
     return;
   }
 
@@ -738,6 +744,16 @@ void GuestIPv6Service::RegisterDownstreamNeighborIP(
               << ", neighbor IP {" << ip
               << "}, no corresponding uplink, dropping /128 route";
     return;
+  }
+
+  for (const auto& [host_ifname, host_ip] : uplink_ips_) {
+    if (ip == host_ip) {
+      LOG(WARNING) << __func__ << ": Dropping downstream neighbor IP " << ip
+                   << " on interface " << ifname_downlink
+                   << " because it matches host uplink IP on " << host_ifname
+                   << ".";
+      return;
+    }
   }
 
   const auto uplink_ip = GetUplinkIp(uplink.value());
@@ -943,6 +959,42 @@ const std::optional<net_base::IPv6Address> GuestIPv6Service::GetUplinkIp(
     return std::nullopt;
   }
   return it->second;
+}
+
+std::optional<std::string> GuestIPv6Service::FindDownlinkForNeighborIP(
+    const net_base::IPv6Address& ip) const {
+  for (const auto& [ifname_downlink, neighbor_ips] : downstream_neighbors_) {
+    if (neighbor_ips.contains(ip)) {
+      return ifname_downlink;
+    }
+  }
+  return std::nullopt;
+}
+
+void GuestIPv6Service::PruneDownstreamNeighborIP(
+    const net_base::IPv6Address& ip) {
+  while (const auto ifname_downlink = FindDownlinkForNeighborIP(ip)) {
+    LOG(INFO) << __func__ << ": downlink: " << *ifname_downlink
+              << ", removing cached downstream neighbor IP {" << ip
+              << "} because it matches a host uplink IP";
+    datapath_->RemoveIPv6HostRoute(
+        *net_base::IPv6CIDR::CreateFromAddressAndPrefix(ip, 128));
+    // When ARC sleep-mode packet filtering is active on this downlink,
+    // StartARCPacketFilter() offloaded an `ip neigh proxy` entry for each
+    // cached neighbor onto its uplink. Remove it before erasing |ip| from
+    // downstream_neighbors_ so it is not leaked after StopARCPacketFilter()
+    // or teardown.
+    if (arc_filter_ifnames_.contains(*ifname_downlink)) {
+      if (const auto uplink = DownlinkToUplink(*ifname_downlink)) {
+        datapath_->RemoveIPv6NeighborProxy(*uplink, ip);
+      }
+    }
+    auto& neighbor_ips = downstream_neighbors_.at(*ifname_downlink);
+    neighbor_ips.erase(ip);
+    if (neighbor_ips.empty()) {
+      downstream_neighbors_.erase(*ifname_downlink);
+    }
+  }
 }
 
 }  // namespace patchpanel
