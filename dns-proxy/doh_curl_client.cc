@@ -159,9 +159,17 @@ void DoHCurlClient::AddWriteWatcher(curl_socket_t socket_fd) {
   }
 }
 
-void DoHCurlClient::RemoveWatcher(curl_socket_t socket_fd) {
+void DoHCurlClient::RemoveReadWatcher(curl_socket_t socket_fd) {
   read_watchers_.erase(socket_fd);
+}
+
+void DoHCurlClient::RemoveWriteWatcher(curl_socket_t socket_fd) {
   write_watchers_.erase(socket_fd);
+}
+
+void DoHCurlClient::RemoveWatcher(curl_socket_t socket_fd) {
+  RemoveReadWatcher(socket_fd);
+  RemoveWriteWatcher(socket_fd);
 }
 
 int DoHCurlClient::SocketCallback(
@@ -170,14 +178,17 @@ int DoHCurlClient::SocketCallback(
   switch (what) {
     case CURL_POLL_IN:
       client->AddReadWatcher(socket_fd);
+      client->RemoveWriteWatcher(socket_fd);
       return 0;
     case CURL_POLL_OUT:
       client->AddWriteWatcher(socket_fd);
+      client->RemoveReadWatcher(socket_fd);
       return 0;
     case CURL_POLL_INOUT:
       client->AddReadWatcher(socket_fd);
       client->AddWriteWatcher(socket_fd);
       return 0;
+    case CURL_POLL_NONE:
     case CURL_POLL_REMOVE:
       client->RemoveWatcher(socket_fd);
       return 0;

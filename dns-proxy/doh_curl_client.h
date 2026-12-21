@@ -90,6 +90,19 @@ class DoHCurlClient : public DoHCurlClientInterface {
     return weak_factory_.GetWeakPtr();
   }
 
+  // Test helpers to exercise socket watcher transitions without external
+  // network I/O.
+  void HandleSocketActionForTesting(curl_socket_t socket_fd, int what) {
+    SocketCallback(/*easy=*/nullptr, socket_fd, what, this,
+                   /*socketp=*/nullptr);
+  }
+  bool HasReadWatcherForTesting(curl_socket_t socket_fd) const {
+    return read_watchers_.contains(socket_fd);
+  }
+  bool HasWriteWatcherForTesting(curl_socket_t socket_fd) const {
+    return write_watchers_.contains(socket_fd);
+  }
+
  private:
   // State of an individual query.
   struct State {
@@ -191,6 +204,8 @@ class DoHCurlClient : public DoHCurlClientInterface {
   // When an action is observed, `CheckMultiInfo()` will be called.
   void AddReadWatcher(curl_socket_t socket_fd);
   void AddWriteWatcher(curl_socket_t socket_fd);
+  void RemoveReadWatcher(curl_socket_t socket_fd);
+  void RemoveWriteWatcher(curl_socket_t socket_fd);
   void RemoveWatcher(curl_socket_t socket_fd);
 
   // Callback called whenever an event is ready to be handled by CURL on
