@@ -478,8 +478,8 @@ void GuestIPv6Service::OnUplinkIPv6Changed(
     }
 
     // Re-validate and restore any neighbors saved in
-    // pending_downstream_neighbors_ (b/304887221) now that the uplink has an
-    // IPv6 address.
+    // pending_downstream_neighbors_ (postponed before the uplink had IPv6 or
+    // retained across temporary IPv6 loss per b/304887221).
     RestorePendingDownstreamNeighbors(ifname, ifname_downlink);
 
     if (current_record->second.method == ForwardMethod::kMethodRAServer) {
@@ -740,6 +740,36 @@ bool GuestIPv6Service::RegisterDownstreamNeighborIP(
     return false;
   }
 
+  const auto uplink_ip = GetUplinkIp(uplink.value());
+  if (!uplink_ip) {
+    // Reject if another downlink on the same uplink already has |ip| pending
+    // (e.g., an earlier guest owner during a temporary IPv6 outage), so a
+    // lexicographically earlier downlink name (such as ap0 or arc_*) cannot
+    // steal the /128 route when OnUplinkIPv6Changed() restores downlinks in
+    // sorted order. Only sibling downlinks on the same uplink are checked so
+    // an IPv4-only uplink cannot block another uplink.
+    for (const auto& sibling_downlink : UplinkToDownlinks(*uplink)) {
+      if (sibling_downlink == ifname_downlink) {
+        continue;
+      }
+      if (const auto it = pending_downstream_neighbors_.find(sibling_downlink);
+          it != pending_downstream_neighbors_.end() &&
+          it->second.contains(ip)) {
+        LOG(WARNING) << __func__ << ": Ignoring pending neighbor IP " << ip
+                     << " on interface " << ifname_downlink
+                     << " because it is already pending on "
+                     << sibling_downlink;
+        return false;
+      }
+    }
+    if (pending_downstream_neighbors_[ifname_downlink].insert(ip).second) {
+      LOG(INFO) << __func__ << ": downlink: " << ifname_downlink
+                << ", neighbor IP {" << ip
+                << "}, no corresponding uplink IP yet, postponing /128 route";
+    }
+    return false;
+  }
+
   for (const auto& [host_ifname, host_ip] : uplink_ips_) {
     if (ip == host_ip) {
       LOG(WARNING) << __func__ << ": Dropping downstream neighbor IP " << ip
@@ -750,28 +780,24 @@ bool GuestIPv6Service::RegisterDownstreamNeighborIP(
     }
   }
 
-  const auto uplink_ip = GetUplinkIp(uplink.value());
-  if (uplink_ip) {
-    // GuestIPv6Service intentionally supports only a single /64 prefix per
-    // uplink, derived from the primary uplink address (ipv6_addresses[0]).
-    // Downstream neighbor IPs outside this /64 (including secondary ULA or
-    // deprecated prefixes on dual-prefix networks) are dropped here.
-    const auto uplink_prefix = IPAddressTo64BitPrefix(*uplink_ip);
-    if (!uplink_prefix.InSameSubnetWith(ip)) {
-      LOG(WARNING) << __func__ << ": Dropping downstream neighbor IP " << ip
-                   << " on interface " << ifname_downlink
-                   << " because it does not match primary uplink /64 prefix "
-                   << uplink_prefix << ".";
-      return false;
-    }
+  // GuestIPv6Service intentionally supports only a single /64 prefix per
+  // uplink, derived from the primary uplink address (ipv6_addresses[0]).
+  // Downstream neighbor IPs outside this /64 (including secondary ULA or
+  // deprecated prefixes on dual-prefix networks) are dropped here.
+  const auto uplink_prefix = IPAddressTo64BitPrefix(*uplink_ip);
+  if (!uplink_prefix.InSameSubnetWith(ip)) {
+    LOG(WARNING) << __func__ << ": Dropping downstream neighbor IP " << ip
+                 << " on interface " << ifname_downlink
+                 << " because it does not match primary uplink /64 prefix "
+                 << uplink_prefix << ".";
+    return false;
   }
 
   downstream_neighbors_[ifname_downlink].insert(ip);
 
   const LinkPair pair = {.uplink = uplink.value(), .downlink = ifname_downlink};
-  const std::string uplink_ip_str = uplink_ip ? uplink_ip->ToString() : "";
   LOG(INFO) << __func__ << ": " << pair << ", neighbor IP {" << ip
-            << "}, uplink IP {" << uplink_ip_str << "}";
+            << "}, uplink IP {" << *uplink_ip << "}";
   if (!datapath_->AddIPv6HostRoute(
           ifname_downlink,
           *net_base::IPv6CIDR::CreateFromAddressAndPrefix(ip, 128),
@@ -783,9 +809,8 @@ bool GuestIPv6Service::RegisterDownstreamNeighborIP(
     // direct communication between guest and the host.)
     LOG(WARNING) << __func__ << ": " << pair
                  << ", Failed to setup the IPv6 route: " << ip << " dev "
-                 << ifname_downlink << " src " << uplink_ip_str;
-    if (uplink_ip &&
-        !datapath_->AddIPv6HostRoute(
+                 << ifname_downlink << " src " << *uplink_ip;
+    if (!datapath_->AddIPv6HostRoute(
             ifname_downlink,
             *net_base::IPv6CIDR::CreateFromAddressAndPrefix(ip, 128))) {
       LOG(WARNING) << __func__ << ": " << pair

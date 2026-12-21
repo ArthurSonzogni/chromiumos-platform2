@@ -98,7 +98,7 @@ class GuestIPv6Service {
   // |ifname_downlink|. GuestIPv6Service will add a /128 route to that downlink.
   // Returns true if |ip| was newly registered in |downstream_neighbors_| (even
   // if installing the /128 host route fails), and false if it was already
-  // registered or rejected.
+  // registered, postponed, or rejected.
   bool RegisterDownstreamNeighborIP(const std::string& ifname_downlink,
                                     const net_base::IPv6Address& ip);
 
@@ -187,10 +187,10 @@ class GuestIPv6Service {
                                         const std::string& ifname_downlink);
 
   // Re-validates and restores any neighbor IPs saved in
-  // |pending_downstream_neighbors_| for |ifname_downlink| (e.g., across a
-  // temporary uplink IPv6 loss per b/304887221) via
-  // RegisterDownstreamNeighborIP(). If ARC sleep mode is active on
-  // |ifname_downlink|, also re-adds the offloaded neighbor proxy on
+  // |pending_downstream_neighbors_| for |ifname_downlink| (postponed before the
+  // uplink acquired IPv6, or retained across a temporary uplink IPv6 loss per
+  // b/304887221) via RegisterDownstreamNeighborIP(). If ARC sleep mode is
+  // active on |ifname_downlink|, also re-adds the offloaded neighbor proxy on
   // |ifname_uplink| for each newly restored neighbor.
   void RestorePendingDownstreamNeighbors(const std::string& ifname_uplink,
                                          const std::string& ifname_downlink);
@@ -237,8 +237,9 @@ class GuestIPv6Service {
   // The IP addresses of neighbors discovered on each downlink that currently
   // have /128 host routes installed.
   std::map<std::string, std::set<net_base::IPv6Address>> downstream_neighbors_;
-  // Neighbor IP addresses retained across temporary uplink IPv6 loss
-  // (b/304887221). Routes are not installed for these until the uplink gets an
+  // Neighbor IP addresses discovered on each downlink while its uplink had no
+  // IPv6 address (or retained across temporary uplink IPv6 loss per
+  // b/304887221). Routes are not installed for these until the uplink gets an
   // IPv6 address.
   std::map<std::string, std::set<net_base::IPv6Address>>
       pending_downstream_neighbors_;
