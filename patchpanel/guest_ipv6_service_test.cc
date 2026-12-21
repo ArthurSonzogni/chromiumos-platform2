@@ -833,5 +833,60 @@ TEST_F(GuestIPv6ServiceTest, TetheringDownlinkIsolatedFromGuests) {
   target_.StopUplink(up1_dev);
 }
 
+TEST_F(GuestIPv6ServiceTest, EnforceSingleUplinkPrefixForDownstreamNeighbors) {
+  auto up1_dev = MakeFakeShillDevice("up1", 1);
+  up1_dev.network_config.ipv6_addresses = {
+      *net_base::IPv6CIDR::CreateFromCIDRString("2001:db8:0:100::1234/64")};
+  ON_CALL(system_, IfNametoindex("up1")).WillByDefault(Return(1));
+  ON_CALL(system_, IfNametoindex("down1")).WillByDefault(Return(101));
+  ON_CALL(system_, IfIndextoname(101)).WillByDefault(Return("down1"));
+
+  target_.StartForwarding(up1_dev, "down1");
+
+  // Valid neighbor IP in the same /64 prefix is accepted.
+  EXPECT_CALL(
+      datapath_,
+      AddIPv6HostRoute(
+          "down1",
+          *net_base::IPv6CIDR::CreateFromCIDRString("2001:db8:0:100::abcd/128"),
+          net_base::IPv6Address::CreateFromString("2001:db8:0:100::1234")))
+      .WillOnce(Return(true));
+  target_.FakeNDProxyNeighborDetectionSignal(
+      101, *net_base::IPv6Address::CreateFromString("2001:db8:0:100::abcd"));
+
+  // Out-of-prefix neighbor IP (e.g., secondary ULA or arbitrary external IP)
+  // is rejected.
+  EXPECT_CALL(datapath_, AddIPv6HostRoute(_, _, _)).Times(0);
+  target_.FakeNDProxyNeighborDetectionSignal(
+      101, *net_base::IPv6Address::CreateFromString("2001:db8:0:200::abcd"));
+  target_.FakeNDProxyNeighborDetectionSignal(
+      101, *net_base::IPv6Address::CreateFromString("fd00::abcd"));
+
+  // Enable ARC sleep mode and verify renumbering to a new /64 prefix removes
+  // both the stale /128 route and the offloaded ARC neighbor proxy.
+  EXPECT_CALL(datapath_, AddIPv6NeighborProxy(
+                             "up1", *net_base::IPv6Address::CreateFromString(
+                                        "2001:db8:0:100::abcd")))
+      .WillOnce(Return(true));
+  target_.StartARCPacketFilter({"down1"});
+
+  EXPECT_CALL(datapath_,
+              RemoveIPv6HostRoute(*net_base::IPv6CIDR::CreateFromCIDRString(
+                  "2001:db8:0:100::abcd/128")));
+  EXPECT_CALL(datapath_, RemoveIPv6NeighborProxy(
+                             "down1", *net_base::IPv6Address::CreateFromString(
+                                          "2001:db8:0:100::1234")));
+  EXPECT_CALL(datapath_, RemoveIPv6NeighborProxy(
+                             "up1", *net_base::IPv6Address::CreateFromString(
+                                        "2001:db8:0:100::abcd")));
+  EXPECT_CALL(datapath_, AddIPv6NeighborProxy(
+                             "down1", *net_base::IPv6Address::CreateFromString(
+                                          "2001:db8:0:300::1234")))
+      .WillOnce(Return(true));
+  up1_dev.network_config.ipv6_addresses = {
+      *net_base::IPv6CIDR::CreateFromCIDRString("2001:db8:0:300::1234/64")};
+  target_.OnUplinkIPv6Changed(up1_dev);
+}
+
 }  // namespace
 }  // namespace patchpanel

@@ -175,7 +175,11 @@ class GuestIPv6Service {
   // call.
   std::map<std::string, int32_t> if_cache_;
 
-  // Uplink ifname -> the IPv6 address on that uplink, read from shill.
+  // Uplink ifname -> the primary IPv6 address on that uplink
+  // (network_config.ipv6_addresses[0], where shill's SLAACController prefers
+  // non-deprecated GUAs over ULAs and deprecated addresses). GuestIPv6Service
+  // intentionally supports only a single /64 prefix per uplink derived from
+  // this address, matching ShillClient::NotifyIPv6NetworkChangeHandlers().
   std::map<std::string, net_base::IPv6Address> uplink_ips_;
   // Similarly, uplink ifname -> DNS servers information from shill.
   std::map<std::string, std::vector<std::string>> uplink_dns_;
