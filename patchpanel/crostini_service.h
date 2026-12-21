@@ -144,6 +144,11 @@ class CrostiniService {
       const ShillClient::Device* new_device,
       const ShillClient::Device* prev_device);
 
+  // Notifies CrostiniService that the IP configuration of the default logical
+  // shill Device |shill_device| changed. Ignored if |shill_device| is not the
+  // current default logical device.
+  void UpdateDeviceIPConfig(const ShillClient::Device& shill_device);
+
  private:
   std::unique_ptr<CrostiniDevice> AddTAP(VMType vm_type);
 

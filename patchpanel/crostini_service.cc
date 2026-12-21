@@ -362,6 +362,14 @@ void CrostiniService::OnShillDefaultLogicalDeviceChanged(
   }
 }
 
+void CrostiniService::UpdateDeviceIPConfig(
+    const ShillClient::Device& shill_device) {
+  if (default_logical_device_ &&
+      default_logical_device_->ifname == shill_device.ifname) {
+    default_logical_device_ = shill_device;
+  }
+}
+
 // static
 TrafficSource CrostiniService::TrafficSourceFromVMType(
     CrostiniService::VMType vm_type) {

@@ -14,6 +14,8 @@
 #include <base/types/expected.h>
 #include <chromeos/dbus/service_constants.h>
 #include <chromeos/net-base/ipv4_address.h>
+#include <chromeos/net-base/ipv6_address.h>
+#include <chromeos/net-base/network_config.h>
 #include <dbus/dbus-protocol.h>
 #include <dbus/error.h>
 #include <dbus/message.h>
@@ -938,6 +940,48 @@ TEST_F(CrostiniServiceTest, AdbPortForwardingHandlesMalformedDbusResponse) {
 
   ASSERT_NE(nullptr,
             crostini->Start(vm_id2, CrostiniService::VMType::kBruschetta));
+}
+
+TEST_F(CrostiniServiceTest, UpdateDeviceIPConfig) {
+  constexpr uint64_t vm_id = 101;
+  auto crostini = NewService();
+
+  // Updates before any default logical device is set are ignored.
+  ShillClient::Device eth0_dev;
+  eth0_dev.ifname = "eth0";
+  eth0_dev.network_config.ipv6_addresses = {
+      *net_base::IPv6CIDR::CreateFromCIDRString("2001:db8:0:200::1/64")};
+  crostini->UpdateDeviceIPConfig(eth0_dev);
+
+  ShillClient::Device wlan0_dev;
+  wlan0_dev.ifname = "wlan0";
+  crostini->OnShillDefaultLogicalDeviceChanged(&wlan0_dev, nullptr);
+
+  // Updates for the default logical device refresh the cached IPConfig.
+  const auto expected_ipv6 =
+      *net_base::IPv6CIDR::CreateFromCIDRString("2001:db8:0:100::1234/64");
+  wlan0_dev.network_config.ipv6_addresses = {expected_ipv6};
+  crostini->UpdateDeviceIPConfig(wlan0_dev);
+
+  // Subsequent updates for non-default devices must not overwrite the cached
+  // default logical device.
+  crostini->UpdateDeviceIPConfig(eth0_dev);
+
+  EXPECT_CALL(*datapath_, AddTunTap("", _, _, "crosvm", DeviceMode::kTap))
+      .WillOnce(Return("vmtap0"));
+  EXPECT_CALL(*datapath_, AddIPv4Route).WillOnce(Return(true));
+  EXPECT_CALL(
+      *forwarding_service_,
+      StartGuestIPv6NDPForwarding(
+          testing::AllOf(
+              ShillDeviceHasInterfaceName("wlan0"),
+              testing::Field(
+                  &ShillClient::Device::network_config,
+                  testing::Field(&net_base::NetworkConfig::ipv6_addresses,
+                                 testing::ElementsAre(expected_ipv6)))),
+          "vmtap0", Eq(std::nullopt), Eq(std::nullopt)));
+
+  ASSERT_NE(nullptr, crostini->Start(vm_id, CrostiniService::VMType::kTermina));
 }
 
 }  // namespace

@@ -395,6 +395,7 @@ void Manager::OnIPConfigsChanged(const ShillClient::Device& shill_device) {
 
   downstream_network_svc_.UpdateDeviceIPConfig(shill_device);
   arc_svc_.UpdateDeviceIPConfig(shill_device);
+  cros_svc_.UpdateDeviceIPConfig(shill_device);
 
   const auto* default_logical_device = shill_client_->default_logical_device();
   if (default_logical_device &&
