@@ -190,32 +190,37 @@ void GuestIPv6Service::StartForwarding(
     }
   }
 
-  if (upstream_shill_device.network_config.ipv6_addresses.empty()) {
-    uplink_ips_.erase(ifname_uplink);
+  // GuestIPv6Service only uses the first IPv6 address on uplink currently.
+  // Do not erase a cached uplink IP when the caller passes an empty address
+  // list (e.g., stale device snapshot); only OnUplinkIPv6Changed() or
+  // StopUplink() clears uplink_ips_.
+  if (!upstream_shill_device.network_config.ipv6_addresses.empty()) {
+    const auto new_ip =
+        upstream_shill_device.network_config.ipv6_addresses[0].address();
+    uplink_ips_[ifname_uplink] = new_ip;
+    PruneDownstreamNeighborIP(new_ip);
+  }
+  const auto uplink_ip = GetUplinkIp(ifname_uplink);
+  if (!uplink_ip) {
     return;
   }
-  // GuestIPv6Service only uses the first IPv6 address on uplink currently.
-  const auto uplink_ip =
-      upstream_shill_device.network_config.ipv6_addresses[0].address();
-  uplink_ips_[ifname_uplink] = uplink_ip;
-  PruneDownstreamNeighborIP(uplink_ip);
 
   // Allow IPv6 address on uplink to be resolvable on the downlink
-  if (!datapath_->AddIPv6NeighborProxy(ifname_downlink, uplink_ip)) {
+  if (!datapath_->AddIPv6NeighborProxy(ifname_downlink, *uplink_ip)) {
     LOG(WARNING) << upstream_shill_device.logging_tag << " " << __func__ << ": "
-                 << pair << ", Failed to setup the IPv6 neighbor {" << uplink_ip
-                 << "} proxy on dev " << ifname_downlink;
+                 << pair << ", Failed to setup the IPv6 neighbor {"
+                 << *uplink_ip << "} proxy on dev " << ifname_downlink;
   }
 
   if (forward_method == ForwardMethod::kMethodRAServer) {
-    if (!StartRAServer(ifname_downlink, IPAddressTo64BitPrefix(uplink_ip),
+    if (!StartRAServer(ifname_downlink, IPAddressTo64BitPrefix(*uplink_ip),
                        uplink_dns_[ifname_uplink],
                        forward_record_[ifname_uplink].mtu,
                        forward_record_[ifname_uplink].hop_limit)) {
       LOG(WARNING) << upstream_shill_device.logging_tag << " " << __func__
                    << ": " << pair
                    << ", Failed to start RA server on downlink with uplink IP {"
-                   << uplink_ip << "}";
+                   << *uplink_ip << "}";
     }
   }
 }
@@ -296,6 +301,7 @@ void GuestIPv6Service::StopUplink(
   LOG(INFO) << upstream_shill_device.logging_tag << " " << __func__;
 
   if (forward_record_.find(ifname_uplink) == forward_record_.end()) {
+    uplink_ips_.erase(ifname_uplink);
     return;
   }
 
@@ -357,6 +363,7 @@ void GuestIPv6Service::StopUplink(
   }
 
   forward_record_.erase(ifname_uplink);
+  uplink_ips_.erase(ifname_uplink);
 }
 
 void GuestIPv6Service::OnUplinkIPv6Changed(
@@ -419,8 +426,10 @@ void GuestIPv6Service::OnUplinkIPv6Changed(
     auto hop_limit = current_record->second.hop_limit;
 
     // StopUplink and StartForwarding will modify |method| so don't need to set
-    // it explicitly.
+    // it explicitly. Restore uplink_ips_ after StopUplink() so it is not lost
+    // if StartForwarding() returns early for all downlinks.
     StopUplink(upstream_shill_device);
+    uplink_ips_[ifname] = new_uplink_ip;
     for (const auto& downlink : downlinks) {
       StartForwarding(upstream_shill_device, downlink, mtu, hop_limit,
                       tethering_downlinks.contains(downlink));
@@ -633,13 +642,18 @@ void GuestIPv6Service::SetForwardMethod(
 
   const auto it = forward_record_.find(upstream_shill_device.ifname);
   if (it != forward_record_.end()) {
-    // Need a copy here since StopUplink() will modify the record
+    // Need a copy here since StopUplink() will modify the record and clear
+    // uplink_ips_.
     auto downlinks = it->second.downstream_ifnames;
     auto tethering_downlinks = it->second.tethering_downlinks;
     auto mtu = it->second.mtu;
     auto hop_limit = it->second.hop_limit;
+    const auto uplink_ip = GetUplinkIp(upstream_shill_device.ifname);
 
     StopUplink(upstream_shill_device);
+    if (uplink_ip) {
+      uplink_ips_[upstream_shill_device.ifname] = *uplink_ip;
+    }
     for (const auto& downlink : downlinks) {
       StartForwarding(upstream_shill_device, downlink, mtu, hop_limit,
                       tethering_downlinks.contains(downlink));

@@ -1039,5 +1039,122 @@ TEST_F(GuestIPv6ServiceTest, CrossUplinkHostIPRejectionAndPruning) {
   target_.StartForwarding(up4_dev, "down4");
 }
 
+TEST_F(GuestIPv6ServiceTest,
+       StartForwardingWithEmptyIPv6PreservesCachedUplinkIP) {
+  auto up1_dev = MakeFakeShillDevice("up1", 1);
+  ON_CALL(system_, IfNametoindex("up1")).WillByDefault(Return(1));
+  ON_CALL(system_, IfNametoindex("down1")).WillByDefault(Return(101));
+  ON_CALL(system_, IfIndextoname(101)).WillByDefault(Return("down1"));
+
+  up1_dev.network_config.ipv6_addresses = {
+      *net_base::IPv6CIDR::CreateFromCIDRString("2001:db8:0:100::1234/64")};
+  target_.OnUplinkIPv6Changed(up1_dev);
+
+  // Starting forwarding with a stale device snapshot that has empty
+  // ipv6_addresses must fall back to the cached uplink IP instead of erasing
+  // it.
+  auto stale_up1_dev = MakeFakeShillDevice("up1", 1);
+  EXPECT_CALL(datapath_, AddIPv6NeighborProxy(
+                             "down1", *net_base::IPv6Address::CreateFromString(
+                                          "2001:db8:0:100::1234")))
+      .WillOnce(Return(true));
+  target_.StartForwarding(stale_up1_dev, "down1");
+
+  EXPECT_CALL(
+      datapath_,
+      AddIPv6HostRoute(
+          "down1",
+          *net_base::IPv6CIDR::CreateFromCIDRString("2001:db8:0:100::abcd/128"),
+          net_base::IPv6Address::CreateFromString("2001:db8:0:100::1234")))
+      .WillOnce(Return(true));
+  target_.FakeNDProxyNeighborDetectionSignal(
+      101, *net_base::IPv6Address::CreateFromString("2001:db8:0:100::abcd"));
+
+  // StopUplink() must clear the cached uplink IP so a later StartForwarding()
+  // on a re-plugged IPv4-only interface does not resurrect the stale IPv6.
+  target_.StopUplink(up1_dev);
+
+  EXPECT_CALL(datapath_, AddIPv6NeighborProxy(_, _)).Times(0);
+  EXPECT_CALL(
+      datapath_,
+      AddIPv6HostRoute(
+          "down1",
+          *net_base::IPv6CIDR::CreateFromCIDRString("2001:db8:0:100::beef/128"),
+          std::optional<net_base::IPv6Address>(std::nullopt)))
+      .WillOnce(Return(true));
+  target_.StartForwarding(stale_up1_dev, "down1");
+  target_.FakeNDProxyNeighborDetectionSignal(
+      101, *net_base::IPv6Address::CreateFromString("2001:db8:0:100::beef"));
+  testing::Mock::VerifyAndClearExpectations(&datapath_);
+
+  // StopUplink() must also clear the cached uplink IP when no forwarding
+  // record is active (early-return path).
+  target_.StopForwarding(stale_up1_dev, "down1");
+  target_.OnUplinkIPv6Changed(up1_dev);
+  target_.StopUplink(up1_dev);
+
+  EXPECT_CALL(datapath_, AddIPv6NeighborProxy(_, _)).Times(0);
+  target_.StartForwarding(stale_up1_dev, "down1");
+}
+
+TEST_F(GuestIPv6ServiceTest,
+       SetForwardMethodWithEmptyIPv6PreservesCachedUplinkIP) {
+  auto up1_dev = MakeFakeShillDevice("up1", 1);
+  ON_CALL(system_, IfNametoindex("up1")).WillByDefault(Return(1));
+  ON_CALL(system_, IfNametoindex("down1")).WillByDefault(Return(101));
+
+  up1_dev.network_config.ipv6_addresses = {
+      *net_base::IPv6CIDR::CreateFromCIDRString("2001:db8:0:100::1234/64")};
+  target_.OnUplinkIPv6Changed(up1_dev);
+
+  EXPECT_CALL(target_, SendNDProxyControl(
+                           NDProxyControlMessage::START_NS_NA_RS_RA, 1, 101));
+  target_.StartForwarding(up1_dev, "down1");
+
+  // Switching forward method with a stale device snapshot that has empty
+  // ipv6_addresses preserves the cached uplink IP across StopUplink() +
+  // StartForwarding().
+  auto stale_up1_dev = MakeFakeShillDevice("up1", 1);
+  EXPECT_CALL(target_,
+              SendNDProxyControl(NDProxyControlMessage::STOP_PROXY, 1, 101));
+  EXPECT_CALL(target_,
+              SendNDProxyControl(NDProxyControlMessage::START_NEIGHBOR_MONITOR,
+                                 101, _));
+  EXPECT_CALL(datapath_, AddIPv6NeighborProxy(
+                             "down1", *net_base::IPv6Address::CreateFromString(
+                                          "2001:db8:0:100::1234")))
+      .WillOnce(Return(true));
+  EXPECT_CALL(target_, StartRAServer("down1",
+                                     *net_base::IPv6CIDR::CreateFromCIDRString(
+                                         "2001:db8:0:100::/64"),
+                                     std::vector<std::string>{}, _, _))
+      .WillOnce(Return(true));
+  target_.SetForwardMethod(stale_up1_dev,
+                           GuestIPv6Service::ForwardMethod::kMethodRAServer);
+  testing::Mock::VerifyAndClearExpectations(&target_);
+  testing::Mock::VerifyAndClearExpectations(&datapath_);
+
+  // Switching to kMethodUnknown causes StartForwarding() to return early for
+  // all downlinks, even when ipv6_addresses is non-empty; uplink_ips_ must
+  // still be preserved for subsequent StartForwarding() calls.
+  EXPECT_CALL(target_, StopRAServer("down1")).WillOnce(Return(true));
+  EXPECT_CALL(
+      target_,
+      SendNDProxyControl(NDProxyControlMessage::STOP_NEIGHBOR_MONITOR, 101, _));
+  target_.SetForwardMethod(up1_dev,
+                           GuestIPv6Service::ForwardMethod::kMethodUnknown);
+  testing::Mock::VerifyAndClearExpectations(&target_);
+
+  target_.SetForwardMethod(stale_up1_dev,
+                           GuestIPv6Service::ForwardMethod::kMethodNDProxy);
+  EXPECT_CALL(target_, SendNDProxyControl(
+                           NDProxyControlMessage::START_NS_NA_RS_RA, 1, 101));
+  EXPECT_CALL(datapath_, AddIPv6NeighborProxy(
+                             "down1", *net_base::IPv6Address::CreateFromString(
+                                          "2001:db8:0:100::1234")))
+      .WillOnce(Return(true));
+  target_.StartForwarding(stale_up1_dev, "down1");
+}
+
 }  // namespace
 }  // namespace patchpanel
