@@ -194,6 +194,7 @@ static_library("libsystem") {
     "powerd/system/event_device.cc",
     "powerd/system/external_ambient_light_sensor_factory_mojo.cc",
     "powerd/system/floss_battery_provider.cc",
+    "powerd/system/gpio.cc",
     "powerd/system/input_watcher.cc",
     "powerd/system/internal_backlight.cc",
     "powerd/system/lockfile_checker.cc",
@@ -351,6 +352,7 @@ executable("powerd_setuid_helper") {
 executable("set_cellular_transmit_power") {
   sources = [ "powerd/set_cellular_transmit_power.cc" ]
   configs += [ ":target_defaults" ]
+  deps = [ ":libsystem" ]
   install_path = "bin"
 }
 
@@ -607,6 +609,7 @@ if (use.test) {
       "powerd/system/fake_sensor_device.cc",
       "powerd/system/fake_sensor_service.cc",
       "powerd/system/floss_battery_provider_test.cc",
+      "powerd/system/gpio_test.cc",
       "powerd/system/input_watcher_test.cc",
       "powerd/system/internal_backlight_test.cc",
       "powerd/system/lockfile_checker_test.cc",
