@@ -270,16 +270,7 @@ void GuestIPv6Service::StopForwarding(
   if (uplink_ip) {
     datapath_->RemoveIPv6NeighborProxy(ifname_downlink, *uplink_ip);
   }
-  // Remove downlink /128 routes
-  for (const auto& neighbor_ip : downstream_neighbors_[ifname_downlink]) {
-    datapath_->RemoveIPv6HostRoute(
-        *net_base::IPv6CIDR::CreateFromAddressAndPrefix(neighbor_ip, 128));
-    // Remove offloaded downlink ip neigh proxy entry for ARC sleep mode
-    if (arc_filter_ifnames_.contains(ifname_downlink)) {
-      datapath_->RemoveIPv6NeighborProxy(ifname_uplink, neighbor_ip);
-    }
-  }
-  downstream_neighbors_[ifname_downlink].clear();
+  ClearDownstreamNeighbors(ifname_uplink, ifname_downlink);
 
   if (forward_record.method == ForwardMethod::kMethodRAServer) {
     SendNDProxyControl(NDProxyControlMessage::STOP_NEIGHBOR_MONITOR,
@@ -339,16 +330,7 @@ void GuestIPv6Service::StopUplink(
     if (uplink_ip) {
       datapath_->RemoveIPv6NeighborProxy(ifname_downlink, *uplink_ip);
     }
-    // Remove downlink /128 routes
-    for (const auto& neighbor_ip : downstream_neighbors_[ifname_downlink]) {
-      datapath_->RemoveIPv6HostRoute(
-          *net_base::IPv6CIDR::CreateFromAddressAndPrefix(neighbor_ip, 128));
-      // Remove offloaded downlink ip neigh proxy entry for ARC sleep mode
-      if (arc_filter_ifnames_.contains(ifname_downlink)) {
-        datapath_->RemoveIPv6NeighborProxy(ifname_uplink, neighbor_ip);
-      }
-    }
-    downstream_neighbors_[ifname_downlink].clear();
+    ClearDownstreamNeighbors(ifname_uplink, ifname_downlink);
   }
 
   if (forward_record_[ifname_uplink].method == ForwardMethod::kMethodRAServer) {
@@ -476,10 +458,7 @@ void GuestIPv6Service::OnUplinkIPv6Changed(
                     << "} because it is not in the /64 prefix of new uplink "
                        "IP {"
                     << new_uplink_ip << "}";
-          datapath_->RemoveIPv6HostRoute(neighbor_cidr);
-          if (arc_filter_ifnames_.contains(ifname_downlink)) {
-            datapath_->RemoveIPv6NeighborProxy(ifname, *iter);
-          }
+          RemoveNeighborRouteAndProxy(ifname, ifname_downlink, *iter);
           iter = neighbor_ips.erase(iter);
           continue;
         }
@@ -741,7 +720,7 @@ void GuestIPv6Service::OnNDProxyMessage(const FeedbackMessage& fm) {
   NOTREACHED();
 }
 
-void GuestIPv6Service::RegisterDownstreamNeighborIP(
+bool GuestIPv6Service::RegisterDownstreamNeighborIP(
     const std::string& ifname_downlink, const net_base::IPv6Address& ip) {
   if (const auto owner = FindDownlinkForNeighborIP(ip)) {
     if (*owner != ifname_downlink) {
@@ -749,7 +728,7 @@ void GuestIPv6Service::RegisterDownstreamNeighborIP(
                    << " on interface " << ifname_downlink
                    << " because it is already registered on " << *owner;
     }
-    return;
+    return false;
   }
 
   const auto& uplink = DownlinkToUplink(ifname_downlink);
@@ -757,7 +736,7 @@ void GuestIPv6Service::RegisterDownstreamNeighborIP(
     LOG(INFO) << __func__ << ": downlink: " << ifname_downlink
               << ", neighbor IP {" << ip
               << "}, no corresponding uplink, dropping /128 route";
-    return;
+    return false;
   }
 
   for (const auto& [host_ifname, host_ip] : uplink_ips_) {
@@ -766,7 +745,7 @@ void GuestIPv6Service::RegisterDownstreamNeighborIP(
                    << " on interface " << ifname_downlink
                    << " because it matches host uplink IP on " << host_ifname
                    << ".";
-      return;
+      return false;
     }
   }
 
@@ -782,7 +761,7 @@ void GuestIPv6Service::RegisterDownstreamNeighborIP(
                    << " on interface " << ifname_downlink
                    << " because it does not match primary uplink /64 prefix "
                    << uplink_prefix << ".";
-      return;
+      return false;
     }
   }
 
@@ -813,6 +792,7 @@ void GuestIPv6Service::RegisterDownstreamNeighborIP(
                    << ifname_downlink;
     }
   }
+  return true;
 }
 
 std::optional<std::string> GuestIPv6Service::DownlinkToUplink(
@@ -991,24 +971,48 @@ void GuestIPv6Service::PruneDownstreamNeighborIP(
     LOG(INFO) << __func__ << ": downlink: " << *ifname_downlink
               << ", removing cached downstream neighbor IP {" << ip
               << "} because it matches a host uplink IP";
-    datapath_->RemoveIPv6HostRoute(
-        *net_base::IPv6CIDR::CreateFromAddressAndPrefix(ip, 128));
-    // When ARC sleep-mode packet filtering is active on this downlink,
-    // StartARCPacketFilter() offloaded an `ip neigh proxy` entry for each
-    // cached neighbor onto its uplink. Remove it before erasing |ip| from
-    // downstream_neighbors_ so it is not leaked after StopARCPacketFilter()
-    // or teardown.
-    if (arc_filter_ifnames_.contains(*ifname_downlink)) {
-      if (const auto uplink = DownlinkToUplink(*ifname_downlink)) {
-        datapath_->RemoveIPv6NeighborProxy(*uplink, ip);
-      }
-    }
+    RemoveNeighborRouteAndProxy(DownlinkToUplink(*ifname_downlink),
+                                *ifname_downlink, ip);
     auto& neighbor_ips = downstream_neighbors_.at(*ifname_downlink);
     neighbor_ips.erase(ip);
     if (neighbor_ips.empty()) {
       downstream_neighbors_.erase(*ifname_downlink);
     }
   }
+}
+
+void GuestIPv6Service::RemoveNeighborRouteAndProxy(
+    const std::optional<std::string>& ifname_uplink,
+    const std::string& ifname_downlink,
+    const net_base::IPv6Address& ip) {
+  datapath_->RemoveIPv6HostRoute(
+      *net_base::IPv6CIDR::CreateFromAddressAndPrefix(ip, 128));
+  // When ARC sleep-mode packet filtering is active on this downlink,
+  // StartARCPacketFilter() offloaded an `ip neigh proxy` entry for each
+  // cached neighbor onto its uplink. Remove it alongside the /128 route so
+  // it is not leaked after StopARCPacketFilter() or teardown.
+  if (ifname_uplink && arc_filter_ifnames_.contains(ifname_downlink)) {
+    datapath_->RemoveIPv6NeighborProxy(*ifname_uplink, ip);
+  }
+}
+
+std::set<net_base::IPv6Address> GuestIPv6Service::UninstallDownstreamNeighbors(
+    const std::string& ifname_uplink, const std::string& ifname_downlink) {
+  const auto it = downstream_neighbors_.find(ifname_downlink);
+  if (it == downstream_neighbors_.end()) {
+    return {};
+  }
+  for (const auto& neighbor_ip : it->second) {
+    RemoveNeighborRouteAndProxy(ifname_uplink, ifname_downlink, neighbor_ip);
+  }
+  auto removed_ips = std::move(it->second);
+  downstream_neighbors_.erase(it);
+  return removed_ips;
+}
+
+void GuestIPv6Service::ClearDownstreamNeighbors(
+    const std::string& ifname_uplink, const std::string& ifname_downlink) {
+  UninstallDownstreamNeighbors(ifname_uplink, ifname_downlink);
 }
 
 }  // namespace patchpanel

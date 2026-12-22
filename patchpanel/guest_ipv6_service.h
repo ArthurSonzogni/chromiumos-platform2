@@ -94,9 +94,12 @@ class GuestIPv6Service {
                         ForwardMethod method);
 
   // Notify GuestIPv6Service that a certain (global) IPv6 address |ip| is
-  // configured on a cartain downstream neighbor, connected through
+  // configured on a certain downstream neighbor, connected through
   // |ifname_downlink|. GuestIPv6Service will add a /128 route to that downlink.
-  void RegisterDownstreamNeighborIP(const std::string& ifname_downlink,
+  // Returns true if |ip| was newly registered in |downstream_neighbors_| (even
+  // if installing the /128 host route fails), and false if it was already
+  // registered or rejected.
+  bool RegisterDownstreamNeighborIP(const std::string& ifname_downlink,
                                     const net_base::IPv6Address& ip);
 
   static net_base::IPv6CIDR IPAddressTo64BitPrefix(
@@ -157,6 +160,25 @@ class GuestIPv6Service {
   // the invariant that no host uplink IPv6 address is ever installed as a
   // downstream /128 host route.
   void PruneDownstreamNeighborIP(const net_base::IPv6Address& ip);
+
+  // Removes the /128 host route for |ip|. If ARC sleep mode is active on
+  // |ifname_downlink| and |ifname_uplink| is known, also removes its offloaded
+  // neighbor proxy on |ifname_uplink|. Does not modify |downstream_neighbors_|.
+  void RemoveNeighborRouteAndProxy(
+      const std::optional<std::string>& ifname_uplink,
+      const std::string& ifname_downlink,
+      const net_base::IPv6Address& ip);
+
+  // Uninstalls all /128 host routes and offloaded ARC sleep-mode neighbor
+  // proxies for |ifname_downlink|, removes |ifname_downlink| from
+  // |downstream_neighbors_|, and returns the uninstalled neighbor IPs.
+  std::set<net_base::IPv6Address> UninstallDownstreamNeighbors(
+      const std::string& ifname_uplink, const std::string& ifname_downlink);
+
+  // Tears down and forgets all tracked downstream neighbor state for
+  // |ifname_downlink|.
+  void ClearDownstreamNeighbors(const std::string& ifname_uplink,
+                                const std::string& ifname_downlink);
 
   // Get the supposed-to-be forward method of a certain |upstream_device|, based
   // on the override set by SetForwardMethod(), existence of IA_PD, and the
