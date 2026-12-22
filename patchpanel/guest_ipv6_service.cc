@@ -366,18 +366,14 @@ void GuestIPv6Service::OnUplinkIPv6Changed(
          forward_record_[ifname].downstream_ifnames) {
       // Remove ip neigh proxy entry
       datapath_->RemoveIPv6NeighborProxy(ifname_downlink, *old_uplink_ip);
-      // Remove downlink /128 routes
-      for (const auto& neighbor_ip : downstream_neighbors_[ifname_downlink]) {
-        datapath_->RemoveIPv6HostRoute(
-            *net_base::IPv6CIDR::CreateFromAddressAndPrefix(neighbor_ip, 128));
-      }
+      // Remove downlink /128 routes and ARC proxies, and retain neighbors in
+      // pending_downstream_neighbors_ (b/304887221) so routes can be restored
+      // if uplink IPv6 returns soon within the same network.
+      MoveDownstreamNeighborsToPending(ifname, ifname_downlink);
       // Stop RA servers
       if (forward_record_[ifname].method == ForwardMethod::kMethodRAServer) {
         StopRAServer(ifname_downlink);
       }
-      // b/304887221: Note that we do not clear downstream_neighbors_ cache here
-      // in order to more gracefully handle the case that ChromeOS host loses
-      // uplink IP and comes back soon within the same network.
     }
     return;
   }
@@ -480,6 +476,11 @@ void GuestIPv6Service::OnUplinkIPv6Changed(
         downstream_neighbors_.erase(neighbors_it);
       }
     }
+
+    // Re-validate and restore any neighbors saved in
+    // pending_downstream_neighbors_ (b/304887221) now that the uplink has an
+    // IPv6 address.
+    RestorePendingDownstreamNeighbors(ifname, ifname_downlink);
 
     if (current_record->second.method == ForwardMethod::kMethodRAServer) {
       const auto new_prefix = IPAddressTo64BitPrefix(new_uplink_ip);
@@ -1013,6 +1014,40 @@ std::set<net_base::IPv6Address> GuestIPv6Service::UninstallDownstreamNeighbors(
 void GuestIPv6Service::ClearDownstreamNeighbors(
     const std::string& ifname_uplink, const std::string& ifname_downlink) {
   UninstallDownstreamNeighbors(ifname_uplink, ifname_downlink);
+  pending_downstream_neighbors_.erase(ifname_downlink);
+}
+
+void GuestIPv6Service::MoveDownstreamNeighborsToPending(
+    const std::string& ifname_uplink, const std::string& ifname_downlink) {
+  auto removed_ips =
+      UninstallDownstreamNeighbors(ifname_uplink, ifname_downlink);
+  if (!removed_ips.empty()) {
+    pending_downstream_neighbors_[ifname_downlink].merge(removed_ips);
+  }
+}
+
+void GuestIPv6Service::RestorePendingDownstreamNeighbors(
+    const std::string& ifname_uplink, const std::string& ifname_downlink) {
+  const auto pending_it = pending_downstream_neighbors_.find(ifname_downlink);
+  if (pending_it == pending_downstream_neighbors_.end()) {
+    return;
+  }
+
+  auto pending_ips = std::move(pending_it->second);
+  pending_downstream_neighbors_.erase(pending_it);
+  const bool restore_arc_proxy = arc_filter_ifnames_.contains(ifname_downlink);
+  for (const auto& pending_ip : pending_ips) {
+    if (!RegisterDownstreamNeighborIP(ifname_downlink, pending_ip)) {
+      continue;
+    }
+    // RegisterDownstreamNeighborIP() does not install ARC sleep-mode neighbor
+    // proxies (normally added by StartARCPacketFilter()). Re-add the offloaded
+    // proxy here for neighbors restored after a temporary uplink IPv6 loss
+    // while ARC sleep mode is active.
+    if (restore_arc_proxy) {
+      datapath_->AddIPv6NeighborProxy(ifname_uplink, pending_ip);
+    }
+  }
 }
 
 }  // namespace patchpanel

@@ -1156,5 +1156,186 @@ TEST_F(GuestIPv6ServiceTest,
   target_.StartForwarding(stale_up1_dev, "down1");
 }
 
+TEST_F(GuestIPv6ServiceTest, TemporaryUplinkIPv6LossAndRecovery) {
+  auto up1_dev = MakeFakeShillDevice("up1", 1);
+  up1_dev.network_config.ipv6_addresses = {
+      *net_base::IPv6CIDR::CreateFromCIDRString("2001:db8:0:100::1234/64")};
+  ON_CALL(system_, IfNametoindex("up1")).WillByDefault(Return(1));
+  ON_CALL(system_, IfNametoindex("down1")).WillByDefault(Return(101));
+  ON_CALL(system_, IfNametoindex("down2")).WillByDefault(Return(102));
+  ON_CALL(system_, IfIndextoname(101)).WillByDefault(Return("down1"));
+  ON_CALL(system_, IfIndextoname(102)).WillByDefault(Return("down2"));
+
+  target_.StartForwarding(up1_dev, "down1");
+  target_.StartForwarding(up1_dev, "down2");
+
+  EXPECT_CALL(
+      datapath_,
+      AddIPv6HostRoute(
+          "down1",
+          *net_base::IPv6CIDR::CreateFromCIDRString("2001:db8:0:100::abcd/128"),
+          net_base::IPv6Address::CreateFromString("2001:db8:0:100::1234")))
+      .WillOnce(Return(true));
+  EXPECT_CALL(
+      datapath_,
+      AddIPv6HostRoute(
+          "down2",
+          *net_base::IPv6CIDR::CreateFromCIDRString("2001:db8:0:100::beef/128"),
+          net_base::IPv6Address::CreateFromString("2001:db8:0:100::1234")))
+      .WillOnce(Return(true));
+  target_.FakeNDProxyNeighborDetectionSignal(
+      101, *net_base::IPv6Address::CreateFromString("2001:db8:0:100::abcd"));
+  target_.FakeNDProxyNeighborDetectionSignal(
+      102, *net_base::IPv6Address::CreateFromString("2001:db8:0:100::beef"));
+  testing::Mock::VerifyAndClearExpectations(&datapath_);
+
+  // Temporary uplink IPv6 loss removes the routes and moves the neighbors to
+  // pending, so returning in the same /64 restores them (b/304887221).
+  EXPECT_CALL(datapath_,
+              RemoveIPv6HostRoute(*net_base::IPv6CIDR::CreateFromCIDRString(
+                  "2001:db8:0:100::abcd/128")))
+      .Times(1);
+  EXPECT_CALL(datapath_,
+              RemoveIPv6HostRoute(*net_base::IPv6CIDR::CreateFromCIDRString(
+                  "2001:db8:0:100::beef/128")))
+      .Times(1);
+  up1_dev.network_config.ipv6_addresses.clear();
+  target_.OnUplinkIPv6Changed(up1_dev);
+  testing::Mock::VerifyAndClearExpectations(&datapath_);
+
+  EXPECT_CALL(
+      datapath_,
+      AddIPv6HostRoute(
+          "down1",
+          *net_base::IPv6CIDR::CreateFromCIDRString("2001:db8:0:100::abcd/128"),
+          net_base::IPv6Address::CreateFromString("2001:db8:0:100::5678")))
+      .WillOnce(Return(true));
+  EXPECT_CALL(
+      datapath_,
+      AddIPv6HostRoute(
+          "down2",
+          *net_base::IPv6CIDR::CreateFromCIDRString("2001:db8:0:100::beef/128"),
+          net_base::IPv6Address::CreateFromString("2001:db8:0:100::5678")))
+      .WillOnce(Return(true));
+  up1_dev.network_config.ipv6_addresses = {
+      *net_base::IPv6CIDR::CreateFromCIDRString("2001:db8:0:100::5678/64")};
+  target_.OnUplinkIPv6Changed(up1_dev);
+  testing::Mock::VerifyAndClearExpectations(&datapath_);
+
+  // Losing IPv6 again and then tearing down does not double-remove the routes
+  // and clears pending_downstream_neighbors_ in both StopForwarding() and
+  // StopUplink().
+  EXPECT_CALL(datapath_,
+              RemoveIPv6HostRoute(*net_base::IPv6CIDR::CreateFromCIDRString(
+                  "2001:db8:0:100::abcd/128")))
+      .Times(1);
+  EXPECT_CALL(datapath_,
+              RemoveIPv6HostRoute(*net_base::IPv6CIDR::CreateFromCIDRString(
+                  "2001:db8:0:100::beef/128")))
+      .Times(1);
+  up1_dev.network_config.ipv6_addresses.clear();
+  target_.OnUplinkIPv6Changed(up1_dev);
+  testing::Mock::VerifyAndClearExpectations(&datapath_);
+
+  EXPECT_CALL(datapath_, RemoveIPv6HostRoute(_)).Times(0);
+  target_.StopForwarding(up1_dev, "down1");
+  target_.StopUplink(up1_dev);
+  testing::Mock::VerifyAndClearExpectations(&datapath_);
+
+  // Restarting forwarding on the same downlink names and restoring uplink IPv6
+  // must not resurrect stale pending neighbors from the previous session.
+  target_.StartForwarding(up1_dev, "down1");
+  target_.StartForwarding(up1_dev, "down2");
+  EXPECT_CALL(datapath_, AddIPv6HostRoute(_, _, _)).Times(0);
+  up1_dev.network_config.ipv6_addresses = {
+      *net_base::IPv6CIDR::CreateFromCIDRString("2001:db8:0:100::5678/64")};
+  target_.OnUplinkIPv6Changed(up1_dev);
+}
+
+TEST_F(GuestIPv6ServiceTest, ARCSleepModeTemporaryUplinkIPv6LossAndRecovery) {
+  auto up1_dev = MakeFakeShillDevice("up1", 1);
+  up1_dev.network_config.ipv6_addresses = {
+      *net_base::IPv6CIDR::CreateFromCIDRString("2001:db8:0:200::1234/64")};
+  ON_CALL(system_, IfNametoindex("up1")).WillByDefault(Return(1));
+  ON_CALL(system_, IfNametoindex("down1")).WillByDefault(Return(101));
+  ON_CALL(system_, IfIndextoname(101)).WillByDefault(Return("down1"));
+
+  target_.StartForwarding(up1_dev, "down1");
+  target_.FakeNDProxyNeighborDetectionSignal(
+      101, *net_base::IPv6Address::CreateFromString("2001:db8:0:200::abcd"));
+
+  EXPECT_CALL(datapath_, AddIPv6NeighborProxy(
+                             "up1", *net_base::IPv6Address::CreateFromString(
+                                        "2001:db8:0:200::abcd")))
+      .WillOnce(Return(true));
+  target_.StartARCPacketFilter({"down1"});
+  testing::Mock::VerifyAndClearExpectations(&datapath_);
+
+  // Temporary IPv6 loss removes both the /128 route and offloaded proxy.
+  EXPECT_CALL(datapath_, RemoveIPv6NeighborProxy(
+                             "down1", *net_base::IPv6Address::CreateFromString(
+                                          "2001:db8:0:200::1234")));
+  EXPECT_CALL(datapath_, RemoveIPv6NeighborProxy(
+                             "up1", *net_base::IPv6Address::CreateFromString(
+                                        "2001:db8:0:200::abcd")));
+  EXPECT_CALL(datapath_,
+              RemoveIPv6HostRoute(*net_base::IPv6CIDR::CreateFromCIDRString(
+                  "2001:db8:0:200::abcd/128")));
+  up1_dev.network_config.ipv6_addresses.clear();
+  target_.OnUplinkIPv6Changed(up1_dev);
+  testing::Mock::VerifyAndClearExpectations(&datapath_);
+
+  // Uplink IPv6 recovery in the same /64 restores the /128 route and re-adds
+  // the offloaded ARC sleep-mode neighbor proxy.
+  EXPECT_CALL(datapath_, AddIPv6NeighborProxy(
+                             "down1", *net_base::IPv6Address::CreateFromString(
+                                          "2001:db8:0:200::5678")))
+      .WillOnce(Return(true));
+  EXPECT_CALL(
+      datapath_,
+      AddIPv6HostRoute(
+          "down1",
+          *net_base::IPv6CIDR::CreateFromCIDRString("2001:db8:0:200::abcd/128"),
+          net_base::IPv6Address::CreateFromString("2001:db8:0:200::5678")))
+      .WillOnce(Return(true));
+  EXPECT_CALL(datapath_, AddIPv6NeighborProxy(
+                             "up1", *net_base::IPv6Address::CreateFromString(
+                                        "2001:db8:0:200::abcd")))
+      .WillOnce(Return(true));
+  up1_dev.network_config.ipv6_addresses = {
+      *net_base::IPv6CIDR::CreateFromCIDRString("2001:db8:0:200::5678/64")};
+  target_.OnUplinkIPv6Changed(up1_dev);
+  testing::Mock::VerifyAndClearExpectations(&datapath_);
+
+  // Temporary IPv6 loss followed by recovery in a different /64 must drop the
+  // stale pending neighbor without re-installing its /128 route or ARC proxy.
+  EXPECT_CALL(datapath_, RemoveIPv6NeighborProxy(
+                             "down1", *net_base::IPv6Address::CreateFromString(
+                                          "2001:db8:0:200::5678")));
+  EXPECT_CALL(datapath_, RemoveIPv6NeighborProxy(
+                             "up1", *net_base::IPv6Address::CreateFromString(
+                                        "2001:db8:0:200::abcd")));
+  EXPECT_CALL(datapath_,
+              RemoveIPv6HostRoute(*net_base::IPv6CIDR::CreateFromCIDRString(
+                  "2001:db8:0:200::abcd/128")));
+  up1_dev.network_config.ipv6_addresses.clear();
+  target_.OnUplinkIPv6Changed(up1_dev);
+  testing::Mock::VerifyAndClearExpectations(&datapath_);
+
+  EXPECT_CALL(datapath_, AddIPv6NeighborProxy(
+                             "down1", *net_base::IPv6Address::CreateFromString(
+                                          "2001:db8:0:300::5678")))
+      .WillOnce(Return(true));
+  EXPECT_CALL(datapath_, AddIPv6NeighborProxy("up1", _)).Times(0);
+  EXPECT_CALL(datapath_, AddIPv6HostRoute(_, _, _)).Times(0);
+  up1_dev.network_config.ipv6_addresses = {
+      *net_base::IPv6CIDR::CreateFromCIDRString("2001:db8:0:300::5678/64")};
+  target_.OnUplinkIPv6Changed(up1_dev);
+  testing::Mock::VerifyAndClearExpectations(&datapath_);
+
+  EXPECT_CALL(datapath_, RemoveIPv6NeighborProxy("up1", _)).Times(0);
+  target_.StopARCPacketFilter();
+}
+
 }  // namespace
 }  // namespace patchpanel

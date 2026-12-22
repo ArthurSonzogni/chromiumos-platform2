@@ -180,6 +180,21 @@ class GuestIPv6Service {
   void ClearDownstreamNeighbors(const std::string& ifname_uplink,
                                 const std::string& ifname_downlink);
 
+  // Uninstalls all active downstream neighbors for |ifname_downlink| and moves
+  // them to |pending_downstream_neighbors_| (b/304887221) so they can be
+  // restored if uplink IPv6 returns soon within the same prefix.
+  void MoveDownstreamNeighborsToPending(const std::string& ifname_uplink,
+                                        const std::string& ifname_downlink);
+
+  // Re-validates and restores any neighbor IPs saved in
+  // |pending_downstream_neighbors_| for |ifname_downlink| (e.g., across a
+  // temporary uplink IPv6 loss per b/304887221) via
+  // RegisterDownstreamNeighborIP(). If ARC sleep mode is active on
+  // |ifname_downlink|, also re-adds the offloaded neighbor proxy on
+  // |ifname_uplink| for each newly restored neighbor.
+  void RestorePendingDownstreamNeighbors(const std::string& ifname_uplink,
+                                         const std::string& ifname_downlink);
+
   // Get the supposed-to-be forward method of a certain |upstream_device|, based
   // on the override set by SetForwardMethod(), existence of IA_PD, and the
   // upstream technology (in this order).
@@ -219,9 +234,14 @@ class GuestIPv6Service {
   // Similarly, uplink ifname -> DNS servers information from shill.
   std::map<std::string, std::vector<std::string>> uplink_dns_;
 
-  // The IP address of neighbors discovered on each downlink. This information
-  // is used to add /128 routes to those downlinks.
+  // The IP addresses of neighbors discovered on each downlink that currently
+  // have /128 host routes installed.
   std::map<std::string, std::set<net_base::IPv6Address>> downstream_neighbors_;
+  // Neighbor IP addresses retained across temporary uplink IPv6 loss
+  // (b/304887221). Routes are not installed for these until the uplink gets an
+  // IPv6 address.
+  std::map<std::string, std::set<net_base::IPv6Address>>
+      pending_downstream_neighbors_;
 
   base::WeakPtrFactory<GuestIPv6Service> weak_factory_{this};
 };
