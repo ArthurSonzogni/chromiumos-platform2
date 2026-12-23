@@ -68,7 +68,7 @@ cp -r "${SCRIPT_DIR}/data" "target/tmp/"
 
 cp "${SCRIPT_DIR}/setup_in_guest.sh" target/tmp/
 sudo sed -i \
-  's|CROS_PACKAGES_URL|https://storage.googleapis.com/cros-packages/161/|g' \
+  's|CROS_PACKAGES_URL|https://storage.googleapis.com/cros-packages/162/|g' \
   target/tmp/setup_in_guest.sh
 sudo sed -i 's/CROS_RELEASE/trixie/g' target/tmp/setup_in_guest.sh
 
