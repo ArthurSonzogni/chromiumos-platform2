@@ -4,5 +4,4 @@ include chromiumos/owners:v1:/firmware/OWNERS.cros_gsc
 apronin@chromium.org
 
 # Shadow reviewers
-chingkang@chromium.org
 hcyang@google.com
