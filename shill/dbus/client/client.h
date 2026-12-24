@@ -357,10 +357,19 @@ class BRILLO_EXPORT Client {
     org::chromium::flimflam::ServiceProxyInterface* service_proxy() {
       return svc_proxy_.get();
     }
+    // Returns the D-Bus object path of the currently selected Service, or an
+    // invalid (empty) ObjectPath if the device has no selected service.
+    const dbus::ObjectPath& selected_service_path() const {
+      return selected_service_path_;
+    }
+    void set_selected_service_path(const dbus::ObjectPath& path) {
+      selected_service_path_ = path;
+    }
 
    private:
     scoped_refptr<dbus::Bus> bus_;
     Device device_;
+    dbus::ObjectPath selected_service_path_;
     std::unique_ptr<org::chromium::flimflam::DeviceProxyInterface> proxy_;
     std::unique_ptr<org::chromium::flimflam::ServiceProxyInterface> svc_proxy_;
   };

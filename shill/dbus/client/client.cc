@@ -419,6 +419,20 @@ void Client::HandleDefaultServiceChanged(const brillo::Any& property_value) {
     return;
   }
 
+  // Fast path: if a tracked device already has this service selected, reuse it
+  // directly and avoid a synchronous Service.GetProperties() round-trip (the
+  // fallback RPC below only queries kDeviceProperty and does not refresh
+  // Device.state or NetworkConfig).
+  for (const auto& [device_path, wrapper] : devices_) {
+    if (wrapper->selected_service_path() == service_path) {
+      default_device_path_ = device_path;
+      for (auto& handler : default_device_handlers_) {
+        handler.Run(wrapper->device());
+      }
+      return;
+    }
+  }
+
   // Otherwise try to get the device path attached to this new service.
   auto proxy = NewServiceProxy(service_path);
   brillo::VariantDictionary properties;
@@ -584,11 +598,13 @@ void Client::HandleSelectedServiceChanged(const std::string& device_path,
 
   auto service_path = property_value.TryGet<dbus::ObjectPath>();
   if (!service_path.IsValid() || service_path.value() == "/") {
+    device_wrapper->set_selected_service_path(dbus::ObjectPath());
     device->state = Device::ConnectionState::kUnknown;
     VLOG(2) << "Device [" << device_path << "] has no service";
     return;
   }
 
+  device_wrapper->set_selected_service_path(service_path);
   SetupSelectedServiceProxy(service_path, dbus::ObjectPath(device_path));
   brillo::VariantDictionary properties;
   if (auto* proxy = device_wrapper->service_proxy()) {

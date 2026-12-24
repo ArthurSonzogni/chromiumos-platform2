@@ -82,16 +82,17 @@ class FakeClient : public Client {
   }
 
   ServiceProxyMock* PreMakeService(const dbus::ObjectPath& service_path) {
-    auto* mock = new ServiceProxyMock();
-    service_mocks_[service_path.value()] = mock;
+    auto mock = std::make_unique<ServiceProxyMock>();
+    auto* ptr = mock.get();
+    service_mocks_[service_path.value()] = std::move(mock);
     // We need to keep these objects around all the way until the client is
     // destructed.
     static std::vector<std::unique_ptr<dbus::ObjectPath>> paths;
     auto path = std::make_unique<dbus::ObjectPath>(service_path.value());
     paths.emplace_back(std::move(path));
-    EXPECT_CALL(*mock, GetObjectPath)
+    EXPECT_CALL(*ptr, GetObjectPath)
         .WillRepeatedly(ReturnRef(*paths.back().get()));
-    return mock;
+    return ptr;
   }
 
  protected:
@@ -112,19 +113,20 @@ class FakeClient : public Client {
 
   std::unique_ptr<ServiceProxyInterface> NewServiceProxy(
       const dbus::ObjectPath& service_path) override {
-    const auto it = service_mocks_.find(service_path.value());
-    // Auto-premake for tests that don't need it.
-    ServiceProxyMock* ptr = (it == service_mocks_.end())
-                                ? PreMakeService(service_path)
-                                : it->second;
-    std::unique_ptr<ServiceProxyMock> mock;
-    mock.reset(ptr);
+    auto it = service_mocks_.find(service_path.value());
+    if (it == service_mocks_.end()) {
+      // Auto-premake for tests that don't need it.
+      PreMakeService(service_path);
+      it = service_mocks_.find(service_path.value());
+    }
+    auto mock = std::move(it->second);
+    service_mocks_.erase(it);
     return mock;
   }
 
   ManagerProxyMock* manager_mock_;
   std::map<std::string, DeviceProxyMock*> device_mocks_;
-  std::map<std::string, ServiceProxyMock*> service_mocks_;
+  std::map<std::string, std::unique_ptr<ServiceProxyMock>> service_mocks_;
 };
 
 class ClientTest : public testing::Test {
@@ -234,6 +236,112 @@ TEST_F(ClientTest, DefaultServiceChangeCallsDefaultHandler) {
   client_->NotifyManagerPropertyChange(kDefaultServiceProperty, service_path);
 
   EXPECT_EQ(default_device_.ifname, "eth0");
+}
+
+TEST_F(ClientTest, DefaultServiceChangeReusesSelectedServiceWithoutRpc) {
+  const dbus::ObjectPath device_path("/device/eth0");
+  const dbus::ObjectPath service_path("/service/1");
+  auto* mock_device = client_->PreMakeDevice(device_path);
+  auto* mock_service = client_->PreMakeService(service_path);
+  dbus::ObjectProxy::OnConnectedCallback device_callback, service_callback;
+  EXPECT_CALL(*mock_device, DoRegisterPropertyChangedSignalHandler(_, _))
+      .WillOnce(MovePointee<1>(&device_callback));
+  EXPECT_CALL(*mock_service, DoRegisterPropertyChangedSignalHandler(_, _))
+      .WillOnce(MovePointee<1>(&service_callback));
+
+  client_->NotifyManagerPropertyChange(
+      kDevicesProperty, std::vector<dbus::ObjectPath>({device_path}));
+
+  brillo::VariantDictionary device_props;
+  device_props[kTypeProperty] = std::string(kTypeEthernet);
+  device_props[kInterfaceProperty] = std::string("eth0");
+  device_props[kSelectedServiceProperty] = service_path;
+  EXPECT_CALL(*mock_device, GetProperties(_, _, _))
+      .WillOnce(DoAll(testing::SetArgPointee<0>(device_props), Return(true)));
+
+  brillo::VariantDictionary service_props;
+  service_props[kStateProperty] = std::string(kStateReady);
+  EXPECT_CALL(*mock_service, GetProperties(_, _, _))
+      .WillOnce(DoAll(testing::SetArgPointee<0>(service_props), Return(true)));
+
+  std::move(device_callback)
+      .Run(kFlimflamServiceName, kMonitorPropertyChanged, true);
+
+  EXPECT_EQ(default_device_.ifname, "");
+
+  // Pre-create a second mock for |service_path| to detect any unexpected
+  // fallback NewServiceProxy() + GetProperties() RPC without aliasing
+  // |mock_service| owned by the device wrapper.
+  auto* mock_fallback_service = client_->PreMakeService(service_path);
+  EXPECT_CALL(*mock_fallback_service, GetProperties(_, _, _)).Times(0);
+
+  client_->NotifyManagerPropertyChange(kDefaultServiceProperty, service_path);
+
+  EXPECT_EQ(default_device_.ifname, "eth0");
+  EXPECT_EQ(default_device_.state, Client::Device::ConnectionState::kReady);
+}
+
+TEST_F(ClientTest, DefaultServiceChangeFallsBackWhenSelectedServiceCleared) {
+  const dbus::ObjectPath eth0_path("/device/eth0");
+  const dbus::ObjectPath eth1_path("/device/eth1");
+  const dbus::ObjectPath service_path("/service/1");
+  auto* mock_eth0 = client_->PreMakeDevice(eth0_path);
+  auto* mock_eth1 = client_->PreMakeDevice(eth1_path);
+  auto* mock_service = client_->PreMakeService(service_path);
+  dbus::ObjectProxy::OnConnectedCallback eth0_callback, eth1_callback,
+      service_callback;
+  EXPECT_CALL(*mock_eth0, DoRegisterPropertyChangedSignalHandler(_, _))
+      .WillOnce(MovePointee<1>(&eth0_callback));
+  EXPECT_CALL(*mock_eth1, DoRegisterPropertyChangedSignalHandler(_, _))
+      .WillOnce(MovePointee<1>(&eth1_callback));
+  EXPECT_CALL(*mock_service, DoRegisterPropertyChangedSignalHandler(_, _))
+      .WillOnce(MovePointee<1>(&service_callback));
+
+  client_->NotifyManagerPropertyChange(
+      kDevicesProperty, std::vector<dbus::ObjectPath>({eth0_path, eth1_path}));
+
+  brillo::VariantDictionary eth0_props;
+  eth0_props[kTypeProperty] = std::string(kTypeEthernet);
+  eth0_props[kInterfaceProperty] = std::string("eth0");
+  eth0_props[kSelectedServiceProperty] = service_path;
+  EXPECT_CALL(*mock_eth0, GetProperties(_, _, _))
+      .WillOnce(DoAll(testing::SetArgPointee<0>(eth0_props), Return(true)));
+
+  brillo::VariantDictionary eth1_props;
+  eth1_props[kTypeProperty] = std::string(kTypeEthernet);
+  eth1_props[kInterfaceProperty] = std::string("eth1");
+  EXPECT_CALL(*mock_eth1, GetProperties(_, _, _))
+      .WillOnce(DoAll(testing::SetArgPointee<0>(eth1_props), Return(true)));
+
+  brillo::VariantDictionary service_props;
+  service_props[kStateProperty] = std::string(kStateReady);
+  EXPECT_CALL(*mock_service, GetProperties(_, _, _))
+      .WillOnce(DoAll(testing::SetArgPointee<0>(service_props), Return(true)));
+
+  std::move(eth0_callback)
+      .Run(kFlimflamServiceName, kMonitorPropertyChanged, true);
+  std::move(eth1_callback)
+      .Run(kFlimflamServiceName, kMonitorPropertyChanged, true);
+
+  // Clear SelectedService on eth0 (sets eth0 state to kUnknown).
+  client_->NotifyDevicePropertyChange(
+      eth0_path.value(), kSelectedServiceProperty, dbus::ObjectPath("/"));
+
+  // Even if a lingering State signal from the old service proxy updates eth0's
+  // state away from kUnknown, DefaultService must not match eth0 and should
+  // fall back to GetProperties() to resolve the current device (eth1).
+  client_->NotifyServicePropertyChange(eth0_path.value(), kStateProperty,
+                                       std::string(kStateReady));
+
+  auto* mock_fallback_service = client_->PreMakeService(service_path);
+  brillo::VariantDictionary fallback_props;
+  fallback_props[kDeviceProperty] = eth1_path;
+  EXPECT_CALL(*mock_fallback_service, GetProperties(_, _, _))
+      .WillOnce(DoAll(testing::SetArgPointee<0>(fallback_props), Return(true)));
+
+  client_->NotifyManagerPropertyChange(kDefaultServiceProperty, service_path);
+
+  EXPECT_EQ(default_device_.ifname, "eth1");
 }
 
 TEST_F(ClientTest, DefaultServiceDisconnectedCallsDefaultHandler) {
